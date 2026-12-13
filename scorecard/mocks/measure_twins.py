@@ -58,6 +58,7 @@ if __name__ == "__main__":
     twin = load_twin(args.name, args.seed)
     out = ROOT / "measured" / args.name / args.variant
     out.mkdir(parents=True, exist_ok=True)
+    workspaces = {}  # one pseudo-Cℓ coupling per sample, shared by every twin
     stop = len(twin["s1"]) if args.count is None else args.first + args.count
     for k in range(args.first, min(stop, len(twin["s1"]))):
         path = out / f"sky_{args.seed:04d}_{k:03d}.json"
@@ -66,7 +67,7 @@ if __name__ == "__main__":
         mock = compose(gal, twin, k, **VARIANTS[args.variant])
         result = measure.measure(
             mock, stars, theory, blind=False, threads=threads, nrot=args.nrot,
-            parts=("shear", "leakage", "bmodes"),
+            parts=("shear", "leakage", "bmodes"), workspaces=workspaces,
         )
         result["twin"] = dict(seed=args.seed, placement=k, variant=args.variant,
                               **VARIANTS[args.variant])
