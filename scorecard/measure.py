@@ -64,9 +64,29 @@ def jackknife(values_by_group):
     return tot, err
 
 
+def one_point_alpha(e, p, w, tile):
+    """One-point leakage: the weighted regression slope of shear on the PSF
+    ellipticity at each galaxy, both components pooled, means removed, with a
+    delete-one-tile jackknife. ``e`` and ``p`` are (2, n)."""
+    _, g = np.unique(tile, return_inverse=True)
+    sums = np.stack([np.bincount(g, w)] + [np.bincount(g, w * x) for x in
+                    (e[0], e[1], p[0], p[1], e[0] * p[0], e[1] * p[1], p[0] ** 2, p[1] ** 2)], axis=1)
+
+    def slope(t):
+        sw, se1, se2, sp1, sp2, sep1, sep2, spp1, spp2 = t.T
+        num = sep1 - se1 * sp1 / sw + sep2 - se2 * sp2 / sw
+        den = spp1 - sp1**2 / sw + spp2 - sp2**2 / sw
+        return num / den
+
+    a = float(slope(sums.sum(axis=0)[None])[0])
+    loo = slope(sums.sum(axis=0) - sums)
+    n = len(loo)
+    return dict(alpha=a, sigma_alpha=float(math.sqrt((n - 1) / n * np.sum((loo - loo.mean()) ** 2))))
+
+
 def shear_info(s, area):
-    """Counts, n_eff, σ_e, information density and mean shear with tile
-    jackknife errors."""
+    """Counts, n_eff, σ_e, information density, mean shear and the one-point
+    leakage slope, with tile jackknife errors."""
     w, e1, e2 = s["w"], s["e1"], s["e2"]
     sw, sw2 = w.sum(), (w**2).sum()
     _, g = np.unique(s["TILE_KEY"], return_inverse=True)
@@ -80,6 +100,7 @@ def shear_info(s, area):
         sigma_mean_e1=err[0], sigma_mean_e2=err[1], n_tiles=int(g.max() + 1),
         mean_snr=float(np.average(s["SNR"], weights=w)),
         mean_size_ratio=float(np.average(s["SIZE_RATIO"], weights=w)),
+        one_point=one_point_alpha(np.array([e1, e2]), np.array([s["e1_PSF"], s["e2_PSF"]]), w, s["TILE_KEY"]),
     )
 
 

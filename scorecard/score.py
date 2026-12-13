@@ -9,12 +9,13 @@ the same jackknife regions count; then the galaxies present in both (same
 ``Δe = e_new − e_old`` and its response to the PSF. Writes
 ``scorecard.json`` (blind-safe) under ``--out``. Each catalogue's measurement
 is kept beside it as ``measured.json`` and reused while the jackknife regions,
-rotations, parts and row counts match, so v2.0.1 on a patch is measured once
+rotations, parts, row counts and `measure.py` source match, so v2.0.1 on a patch is measured once
 for every stack scored there. Jackknife regions number one per deg² of the
 v2.0.1 patch.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import time
@@ -52,35 +53,32 @@ def clean(obj):
 
 
 def paired(old, new):
-    """Matched galaxies: counts, mean and rms of Δe, and the regression of Δe
-    on the PSF ellipticity (Δα), with tile jackknife errors."""
+    """Matched galaxies (same OBJECT_ID): counts, and per sample (``all`` on
+    ``e``, ``binK`` on ``g`` of the galaxies v2.0.1 puts in bin K) the mean and
+    rms of Δ = new − old and the one-point leakage slope of Δ on the PSF
+    ellipticity (Δα), with tile jackknife errors. Shape noise cancels in Δ."""
     o = old.set_index("OBJECT_ID")
     n = new[new["OBJECT_ID"] >= 0].set_index("OBJECT_ID")
     ids = o.index.intersection(n.index)
     o, n = o.loc[ids], n.loc[ids]
-    w = np.sqrt(o["w"].to_numpy() * n["w"].to_numpy())
-    d = np.array([n["e1"] - o["e1"], n["e2"] - o["e2"]], float)
-    p = np.array([o["e1_PSF"], o["e2_PSF"]], float)
-    _, g = np.unique(o["TILE_KEY"].to_numpy(), return_inverse=True)
-
-    def alpha(m):
-        pc = p[:, m] - np.average(p[:, m], axis=1, weights=w[m])[:, None]
-        dc = d[:, m] - np.average(d[:, m], axis=1, weights=w[m])[:, None]
-        return np.sum(w[m] * (pc * dc)) / np.sum(w[m] * (pc * pc))
-
-    a = alpha(np.ones(len(w), bool))
-    loo = np.array([alpha(g != k) for k in range(g.max() + 1)])
-    k = len(loo)
-    out = dict(
-        n_old=int(len(old)), n_new=int(len(new)), n_matched=int(len(ids)),
-        new_only=int(len(new) - len(ids)), old_only=int(len(old) - len(ids)),
-        mean_de1=float(np.average(d[0], weights=w)), mean_de2=float(np.average(d[1], weights=w)),
-        rms_de=float(math.sqrt(0.5 * np.average(d[0] ** 2 + d[1] ** 2, weights=w))),
-        delta_alpha=float(a), sigma_delta_alpha=float(math.sqrt((k - 1) / k * np.sum((loo - loo.mean()) ** 2))),
-        corr_e1=float(np.corrcoef(o["e1"], n["e1"])[0, 1]),
-    )
     tb_o, tb_n = o["TOM_BIN_ID"].to_numpy(), n["TOM_BIN_ID"].to_numpy()
-    out["bin_agreement"] = float(np.mean(tb_o == tb_n))
+    out = dict(n_old=int(len(old)), n_new=int(len(new)), n_matched=int(len(ids)),
+               new_only=int(len(new) - len(ids)), old_only=int(len(old) - len(ids)),
+               bin_agreement=float(np.mean(tb_o == tb_n)), samples={})
+    w = np.sqrt(o["w"].to_numpy() * n["w"].to_numpy())
+    for name in measure.SAMPLES:
+        c = ("e1", "e2") if name == "all" else ("g1", "g2")
+        m = np.ones(len(ids), bool) if name == "all" else tb_o == int(name[3:])
+        d = np.array([n[c[0]].to_numpy()[m] - o[c[0]].to_numpy()[m], n[c[1]].to_numpy()[m] - o[c[1]].to_numpy()[m]], float)
+        p = np.array([o["e1_PSF"].to_numpy()[m], o["e2_PSF"].to_numpy()[m]], float)
+        wm = w[m]
+        r = measure.one_point_alpha(d, p, wm, o["TILE_KEY"].to_numpy()[m])
+        out["samples"][name] = dict(
+            n=int(m.sum()), delta_alpha=r["alpha"], sigma_delta_alpha=r["sigma_alpha"],
+            mean_d1=float(np.average(d[0], weights=wm)), mean_d2=float(np.average(d[1], weights=wm)),
+            rms_d=float(math.sqrt(0.5 * np.average(d[0] ** 2 + d[1] ** 2, weights=wm))),
+            corr_1=float(np.corrcoef(o[c[0]].to_numpy()[m], n[c[0]].to_numpy()[m])[0, 1]),
+        )
     return out
 
 
@@ -100,10 +98,11 @@ def main(argv=None):
     theory = measure.release_theory(catalogues.V201 / "nz", None)
     npatch = max(20, int(round(cats["old"][3]["area_deg2"])))
     parts = tuple(a.parts.split(","))
+    code = hashlib.sha1(Path(measure.__file__).read_bytes()).hexdigest()[:12]
     score = dict(meta=dict(old=a.old, new=a.new, npatch=npatch))
     for k, (gal, st, rec, meta) in cats.items():
         cached = Path(a.old if k == "old" else a.new) / "measured.json"
-        key = dict(npatch=npatch, nrot=a.nrot, parts=list(parts), n_gal=len(gal), n_stars=len(st))
+        key = dict(npatch=npatch, nrot=a.nrot, parts=list(parts), n_gal=len(gal), n_stars=len(st), code=code)
         if cached.exists() and json.loads(cached.read_text())["key"] == key:
             print(f"[{time.time()-t0:.0f}s] {k}: reusing {cached}", flush=True)
             score[k] = json.loads(cached.read_text())["measured"]
