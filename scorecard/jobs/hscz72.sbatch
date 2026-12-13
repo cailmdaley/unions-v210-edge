@@ -20,5 +20,6 @@ if [[ $STEPS == *w3* ]]; then scorecard/run.sh scorecard.catalogues new --tiles 
 if [[ $STEPS == *score* ]]; then
   for w in wave2b wave3; do
     scorecard/run.sh scorecard.score --old $S/v2.0.1/hscz72 --new $S/$w/hscz72 --out $R/results/$w/hscz72 --threads ${SLURM_CPUS_PER_TASK} --nrot ${NROT:-20}
+    scorecard/run.sh scorecard.figures $R/results/$w/hscz72/scorecard.json
   done
 fi
