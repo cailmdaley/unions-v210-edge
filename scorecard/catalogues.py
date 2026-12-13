@@ -210,7 +210,7 @@ def build_new(runs, tiles, out, *, size_min=0.4, estimator="joint"):
     phot = hats_rows(COLLECTION / "photopipe/photopipe", ra0, dec0, ["OBJECT_ID", "Z_B", *MAGS])
     phot = phot.to_pandas().drop_duplicates("OBJECT_ID").set_index("OBJECT_ID")
 
-    want = pipeline.source_columns(selection, ()) + ["MAG_AUTO", "XWIN_WORLD", "YWIN_WORLD"]
+    want = list(dict.fromkeys(pipeline.source_columns(selection, ()) + ["MAG_AUTO", "XWIN_WORLD", "YWIN_WORLD"]))
     sums_all, sums_bin, rows, flows = [], [], [], []
     for t in sorted(paths):
         data = read_final(paths[t], want)
