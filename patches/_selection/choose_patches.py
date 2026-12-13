@@ -61,6 +61,11 @@ PATCHES = {
     "leak-p180": pixel(180),
     "negalpha-p85": pixel(85),
     "negalpha-p165": pixel(165),
+    "sharp-p151": pixel(151),
+    "south-p40": pixel(40),
+    "clean-p172": pixel(172),
+    "negalpha-p87": pixel(87),
+    "hscz-p92": pixel(92),
 }
 
 if __name__ == "__main__":
