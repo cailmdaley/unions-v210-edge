@@ -298,9 +298,9 @@ def cmd_submit(a):
     accounts = E["V210_ACCOUNTS"].split(",")
     record = rdir / "SUBMITTED.json"
     log = json.loads(record.read_text()) if record.exists() else []
-    for j, i in enumerate(range(0, len(todo), k)):
+    for i in range(0, len(todo), k):
         group = todo[i:i + k]
-        acct = accounts[(len(log) + j) % len(accounts)]
+        acct = accounts[len(log) % len(accounts)]
         cmd = ["sbatch", "--parsable", "-A", acct, "-J", job_name(a.stack, a.patch, group),
                "-t", E["V210_WALLTIME"], "-n", "1", "-c", str(int(E["V210_SHARD_CPUS"]) * len(group)),
                "--signal=B:TERM@180", "-o", str(rdir / "logs" / "slurm-%j.out")]
