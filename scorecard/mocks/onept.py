@@ -59,7 +59,8 @@ def pixel_twins(cat, sel, alm, seed, pixel, n, threads):
     p1, p2 = cat["e1_PSF"][sel].astype(float), cat["e2_PSF"][sel].astype(float)
     tom = cat["TOM_BIN_ID"][sel]
     size = len(ra)
-    rotations, _ = placements(ra, dec, n, seed * 1000 + pixel)
+    # Pixels are diamonds, so their bounding caps overlap: a 4° gap suffices here.
+    rotations, _ = placements(ra, dec, n, seed * 1000 + pixel, gap=4.0)
     moved = [rotate_positions(ra, dec, r) for r in rotations]
     ra_r = np.concatenate([m[0] for m in moved])
     dec_r = np.concatenate([m[1] for m in moved])
