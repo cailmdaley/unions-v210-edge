@@ -71,6 +71,8 @@ def paired(old, new):
     for name in measure.SAMPLES:
         c = ("e1", "e2") if name == "all" else ("g1", "g2")
         m = np.ones(len(ids), bool) if name == "all" else tb_o == int(name[3:])
+        if not m.any():
+            continue
         d = np.array([n[c[0]].to_numpy()[m] - o[c[0]].to_numpy()[m], n[c[1]].to_numpy()[m] - o[c[1]].to_numpy()[m]], float)
         p = np.array([o["e1_PSF"].to_numpy()[m], o["e2_PSF"].to_numpy()[m]], float)
         wm = w[m]
