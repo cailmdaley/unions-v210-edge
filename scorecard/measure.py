@@ -214,9 +214,11 @@ def leakage(s, st, xi_pm, threads):
                                             xi_plus=xi_pm[0], xi_minus=xi_pm[1], match_rho_sky=True, nside=128)
     v0 = inp["v0"]
     ev, U = np.linalg.eigh(v0)
-    if ev.min() <= 0:
+    n_neg = int((ev <= 0).sum())
+    if n_neg:
         v0 = (U * np.maximum(ev, ev[ev > 0].min())) @ U.T
     f = leakage_fit.fit(inp["tau"], inp["design"], v0, inp["w"], "lsq")
+    fg = leakage_fit.fit(inp["tau"], inp["design"], v0, inp["w"], "gls")
     theta = inp["theta"]
     xs, xs_sig, _ = leakage_fit.xi_sys_plus(f["theta"], f["cov"], inp["m_cen"])
     xip_th = np.interp(theta, *xi_pm[0])
@@ -234,6 +236,8 @@ def leakage(s, st, xi_pm, threads):
     out.update({f"sigma_{name}": float(v) for name, v in zip(leakage_fit.PARAM_NAMES, f["sigma"])})
     out.update(
         chi2=float(f["chi2"]), dof=int(f["dof"]), pte=float(f["pte"]), cov=np.asarray(f["cov"]).tolist(),
+        gls={name: [float(v), float(e)] for name, v, e in zip(leakage_fit.PARAM_NAMES, fg["theta"], fg["sigma"])},
+        v0_eigen=dict(n_nonpositive=n_neg, min=float(ev.min()), max=float(ev.max())),
         theta=theta.tolist(), xi_sys_over_xi_plus=(xs / xip_th).tolist(), sigma_xi_sys_over_xi_plus=(xs_sig / xip_th).tolist(),
         bands=bands,
         tau={k: dict(xip=inp["tau"][i * n:(i + 1) * n].tolist(), sigma=sig_tau[i * n:(i + 1) * n].tolist())
@@ -243,10 +247,11 @@ def leakage(s, st, xi_pm, threads):
     return out
 
 
-def cosebis_b(theta, xip, xim, cov, nmodes, cut, keep_e):
-    """COSEBIs of ξ± over one scale cut; E_n are dropped unless ``keep_e``."""
+def cosebis_b(theta, xip, xim, cov, nmodes, cut, keep_e, npatch):
+    """COSEBIs of ξ± over one scale cut; E_n are dropped unless ``keep_e``.
+    χ²_B carries the Hartlap factor of the ``npatch``-region jackknife."""
     from cosmo_numba.B_modes.cosebis import COSEBIS
-    from sp_validation.b_modes import _nroots_maxsteps
+    from sp_validation.b_modes import _nroots_maxsteps, hartlap_factor
 
     m = (theta >= cut[0]) & (theta <= cut[1])
     with _nroots_maxsteps():
@@ -255,7 +260,7 @@ def cosebis_b(theta, xip, xim, cov, nmodes, cut, keep_e):
         idx = np.concatenate([np.where(m)[0], np.where(m)[0] + len(theta)])
         cc = c.cosebis_covariance_from_xipm_covariance(theta[m], cov[np.ix_(idx, idx)])
     cb = cc[nmodes:, nmodes:]
-    chi2 = float(Bn @ np.linalg.solve(cb, Bn))
+    chi2 = float(Bn @ np.linalg.solve(cb, Bn)) * hartlap_factor(npatch, nmodes)
     out = dict(Bn=np.asarray(Bn).tolist(), sigma_Bn=np.sqrt(np.diag(cb)).tolist(), cov_Bn=cb.tolist(),
                chi2_B=chi2, pte_B=float(stats.chi2.sf(chi2, nmodes)))
     if keep_e:
@@ -279,7 +284,7 @@ def bmodes(s, npatch, threads, *, blind=True, nmodes=6, nrot=20, lmax=4096, work
     theta, xip, xim, cov = gg.meanr, gg.xip, gg.xim, gg.cov
     out = dict(npatch=npatch, cosebis={})
     for cut in COSEBIS_CUTS:
-        out["cosebis"][f"{cut[0]:g}_{cut[1]:g}"] = cosebis_b(theta, xip, xim, cov, nmodes, cut, not blind)
+        out["cosebis"][f"{cut[0]:g}_{cut[1]:g}"] = cosebis_b(theta, xip, xim, cov, nmodes, cut, not blind, npatch)
     edges = np.geomspace(1.0, 250.0, 7)
     eb = b_modes.calculate_pure_eb_correlation(
         theta, xip, xim, gg.weight, np.geomspace(0.5, 300.0, 1001), cov, edges, npatch=npatch)
