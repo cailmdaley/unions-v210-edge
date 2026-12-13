@@ -37,7 +37,7 @@ STATS = {
 
 def load(name, variant):
     files = sorted((ROOT / "measured" / name / variant).glob("sky_*.json"))
-    return [json.loads(f.read_text()) for f in files]
+    return [dict(json.loads(f.read_text()), twin=f.stem) for f in files]
 
 
 def chi2_of(stat):
@@ -55,11 +55,29 @@ def b_stats(result, sample):
     return out
 
 
+FITS = ("ml", "gls", "lsq")
+
+
 def leak(result, sample, fit):
+    """(α, σ_α) of one leakage fit; NaN where it failed: lsq absent, or the
+    ML fit ending where V(θ) is not positive definite (χ² < 0, σ ≈ 0)."""
     lk = result["leakage"][sample]
-    if fit == "lsq":
-        return lk["alpha"], lk["sigma_alpha"]
-    return tuple(lk["gls"]["alpha"])
+    if fit == "ml":
+        ok = lk["chi2"] is not None and lk["chi2"] > 0 and lk["sigma_alpha"] > 1e-6
+        return (lk["alpha"], lk["sigma_alpha"]) if ok else (np.nan, np.nan)
+    return tuple(lk[fit]["alpha"]) if lk[fit] else (np.nan, np.nan)
+
+
+def leak_stats(a, e, truth):
+    ok = np.isfinite(a) & np.isfinite(e)
+    a, e = a[ok], e[ok]
+    if not len(a):
+        return dict(n=0)
+    mad = 1.4826 * np.median(np.abs(a - np.median(a)))
+    return dict(n=int(ok.sum()), failed_frac=float(1 - ok.mean()), truth=truth, mean=float(a.mean()),
+                median=float(np.median(a)), bias=float(np.median(a) - truth), twin_std=float(a.std(ddof=1)),
+                twin_mad_sigma=float(mad), quoted_sigma_median=float(np.median(e)),
+                coverage_1sigma=float(np.mean(np.abs(a - truth) < e)))
 
 
 def summarise(name, datas):
@@ -111,17 +129,18 @@ def summarise(name, datas):
                     cosebis_12_83_pte_median=float(np.median([r["bmodes"][s]["cosebis"]["12_83"]["pte_B"] for r in variants["bmode"]])),
                 )
         if "leakage" in clean[0]:
-            for fit in ("lsq", "gls"):
+            by_name = {r["twin"]: r for r in clean}
+            for fit in FITS:
                 for v, truth, runs in (("clean", 0.0, clean), ("alpha", ALPHA, variants["alpha"])):
-                    if not runs:
-                        continue
-                    a, e = np.array([leak(r, s, fit) for r in runs]).T
-                    block[f"alpha_{fit}_{v}"] = dict(
-                        truth=truth, mean=float(a.mean()), median=float(np.median(a)),
-                        bias=float(a.mean() - truth), twin_std=float(a.std(ddof=1)),
-                        quoted_sigma_median=float(np.median(e)),
-                        coverage_1sigma=float(np.mean(np.abs(a - truth) < e)),
-                    )
+                    if runs:
+                        a, e = np.array([leak(r, s, fit) for r in runs]).T
+                        block[f"alpha_{fit}_{v}"] = leak_stats(a, e, truth)
+                pairs = [(leak(r, s, fit)[0], leak(by_name[r["twin"]], s, fit)[0])
+                         for r in variants["alpha"] if r["twin"] in by_name]
+                d = np.array([x - y for x, y in pairs if np.isfinite(x - y)]) / ALPHA
+                if len(d):
+                    block[f"alpha_{fit}_response"] = dict(n=len(d), median=float(np.median(d)),
+                                                          mean=float(d.mean()), err=float(d.std(ddof=1) / np.sqrt(len(d))) if len(d) > 1 else None)
         xip = np.array([r["bmodes"][s]["xi"]["xip"] for r in clean])
         theta = np.array(clean[0]["bmodes"][s]["xi"]["theta"])
         block["xip_twin_mean"] = dict(theta=theta, xip=xip.mean(0), err=xip.std(0, ddof=1) / np.sqrt(len(xip)))
@@ -130,11 +149,13 @@ def summarise(name, datas):
             emp = {k: float(np.mean(per[k][:, 0] >= ds[k][0])) for k in keys}
             row = dict(empirical_pte=emp, quoted_pte={k: ds[k][1] for k in keys})
             if "leakage" in data:
-                for fit in ("lsq", "gls"):
+                for fit in FITS:
                     a = leak(data, s, fit)[0]
                     tw = np.array([leak(r, s, fit)[0] for r in clean])
+                    tw = tw[np.isfinite(tw)]
                     row[f"alpha_{fit}"] = dict(value=a, twin_std=float(tw.std(ddof=1)),
-                                               sigma_from_twins=float((a - tw.mean()) / tw.std(ddof=1)))
+                                               sigma_from_twins=float((a - np.median(tw)) / tw.std(ddof=1)),
+                                               empirical_pte_two_sided=float(np.mean(np.abs(tw - np.median(tw)) >= abs(a - np.median(tw)))))
             block.setdefault("data", {})[label] = row
         summary[s] = block
     out = ROOT / "ensemble" / name
