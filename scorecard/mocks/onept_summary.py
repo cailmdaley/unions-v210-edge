@@ -1,6 +1,9 @@
 """Summarise ``onept.py``: pixel 87's twin distribution and the survey χ².
 
-    run.sh onept_summary.py
+    run.sh onept_summary.py [pixels.json]
+
+``pixels.json`` maps pixel → {alpha, offset, sigma_jk} (v2.0.1, from
+``stack2-candidates``); without it the v2.0.0 values are used.
 
 Pixel 87 (``onept/p87``): mean, standard deviation and quantiles of twin α,
 the noise-only part, and P(α ≤ −0.047) (v2.0.1's value) and P(α ≤ data).
@@ -34,7 +37,54 @@ def chi2(alpha, sigma):
     return np.sum(((alpha - mean) / sigma) ** 2, axis=-1)
 
 
-def main():
+def survey(a, table):
+    """Every pixel against the twins. The data α per pixel is v2.0.1's from
+    ``table`` (pixel → alpha, offset β s_de|p + η s_q|p, jackknife σ) where
+    given, else v2.0.0's with the offset taken as the survey's weighted mean.
+    ``z = (α − offset − m) / σ_twin`` with ``m`` the weighted mean of
+    ``α − offset`` over the survey (reported); a twin survey is placement k of every
+    pixel, centred on its own weighted mean, so the look-elsewhere test is
+    the fraction of twin surveys whose most negative z is at or below the
+    data's."""
+    sigma = a["twins"].std(axis=1, ddof=1)
+    tw = a["twins"].T
+    tw_z = (tw - np.sum(tw / sigma**2, axis=1, keepdims=True) / np.sum(1 / sigma**2)) / sigma
+    if table:
+        have = np.array([int(px) in table for px in a["pixels"]])
+        data = np.array([table[int(px)]["alpha"] if h else np.nan for px, h in zip(a["pixels"], have)])
+        offset = np.array([table[int(px)]["offset"] if h else np.nan for px, h in zip(a["pixels"], have)])
+        jk = np.array([table[int(px)].get("sigma_jk", np.nan) if h else np.nan for px, h in zip(a["pixels"], have)])
+        source = "v2.0.1 alpha with per-pixel offset beta*s_de|p + eta*s_q|p"
+    else:
+        have = np.ones(len(sigma), bool)
+        data, jk = a["data"], np.full(len(sigma), np.nan)
+        offset = np.full(len(sigma), np.sum(data / sigma**2) / np.sum(1 / sigma**2))
+        source = "v2.0.0 alpha with the survey weighted mean as global offset"
+    r = data - offset
+    mean_residual = float(np.nansum((r / sigma**2)[have]) / np.sum(1 / sigma[have] ** 2))
+    z = (r - mean_residual) / sigma
+    zmin = float(np.nanmin(z[have]))
+    twin_min = tw_z[:, have].min(axis=1)
+    data_chi2 = float(np.nansum(z[have] ** 2))
+    twin_chi2 = np.sum(tw_z[:, have] ** 2, axis=1)
+    return dict(
+        data_source=source, n_pixels=int(have.sum()), n_realisations=int(tw.shape[0]),
+        data_chi2=data_chi2, twin_chi2_mean=float(twin_chi2.mean()), twin_chi2_std=float(twin_chi2.std(ddof=1)),
+        p_twin_chi2_ge_data=float(np.mean(twin_chi2 >= data_chi2)),
+        mean_residual=mean_residual,
+        data_min_z=zmin, data_min_z_pixel=int(a["pixels"][have][np.nanargmin(z[have])]),
+        p_twin_min_z_le_data=float(np.mean(twin_min <= zmin)),
+        twin_mean_alpha_over_sigma=float(np.mean(a["twins"].mean(1) / sigma)),
+        twin_over_jackknife_median=float(np.nanmedian(sigma / jk)) if np.isfinite(jk).any() else None,
+        jackknife_chi2_data=float(np.nansum(((r - mean_residual) / jk)[have] ** 2)) if np.isfinite(jk).any() else None,
+        per_pixel=[dict(pixel=int(px), n_gal=int(ng), alpha=float(dv), offset=float(of), z=float(zz),
+                        twin_std=float(sg), noise_std=float(ns), sigma_jk=float(j))
+                   for px, ng, dv, of, zz, sg, ns, j in zip(a["pixels"], a["n_gal"], data, offset, z, sigma,
+                                                             a["noise"].std(axis=1, ddof=1), jk)],
+    )
+
+
+def main(table=None):
     import matplotlib.pyplot as plt
 
     out = {}
@@ -61,25 +111,16 @@ def main():
     fig.tight_layout()
     fig.savefig(ROOT / "onept" / "p87.png", dpi=120)
     if (ROOT / "onept" / "all").exists():
-        a = stack("all")
-        sigma = a["twins"].std(axis=1, ddof=1)
-        twin_chi2 = chi2(a["twins"].T, sigma)
-        data_chi2 = float(chi2(a["data"], sigma))
-        out["all"] = dict(
-            n_pixels=int(len(a["pixels"])), n_realisations=int(a["twins"].shape[1]),
-            data_chi2=data_chi2, dof=int(len(a["pixels"]) - 1),
-            twin_chi2_mean=float(twin_chi2.mean()), twin_chi2_std=float(twin_chi2.std(ddof=1)),
-            p_twin_chi2_ge_data=float(np.mean(twin_chi2 >= data_chi2)),
-            twin_mean_alpha_over_sigma=float(np.mean(a["twins"].mean(1) / sigma)),
-            per_pixel=[dict(pixel=int(px), n_gal=int(ng), data=float(dv), twin_std=float(s),
-                            noise_std=float(ns))
-                       for px, ng, dv, s, ns in zip(a["pixels"], a["n_gal"], a["data"], sigma,
-                                                     a["noise"].std(axis=1, ddof=1))],
-        )
+        out["all"] = survey(stack("all"), table)
     (ROOT / "onept" / "summary.json").write_text(json.dumps(out, indent=1))
     print(json.dumps({k: {kk: vv for kk, vv in v.items() if kk != "per_pixel"} for k, v in out.items()},
                      indent=1))
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    table = None
+    if len(sys.argv) > 1:
+        table = {int(k): v for k, v in json.loads(open(sys.argv[1]).read()).items()}
+    main(table)

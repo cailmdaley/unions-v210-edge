@@ -10,7 +10,7 @@ Reads ``measured/<name>/<variant>/*.json`` (``measure_twins.py``) and writes
   BB) the distribution of the scorecard's own PTE over pure-E twins, which is
   uniform when its error model is right, and the twin scatter of each element
   against the scorecard's quoted error;
-- **leakage**: α (lsq and gls) on clean twins, true α = 0, and on α-injected
+- **leakage**: the gls τ-fit α on clean twins, true α = 0, and on α-injected
   twins, true α = ``ALPHA``: bias, scatter, and the coverage of the quoted
   1σ error;
 - **B injection**: mean recovered pseudo-Cℓ BB against the injected spectrum;
@@ -55,17 +55,16 @@ def b_stats(result, sample):
     return out
 
 
-FITS = ("ml", "gls", "lsq")
+FITS = ("gls",)
 
 
-def leak(result, sample, fit):
-    """(α, σ_α) of one leakage fit; NaN where it failed: lsq absent, or the
-    ML fit ending where V(θ) is not positive definite (χ² < 0, σ ≈ 0)."""
+def leak(result, sample, fit="gls"):
+    """(α, σ_α) of the scorecard's gls τ fit: the top level of
+    ``leakage[sample]``, or its ``gls`` entry in outputs that also carried
+    an ML fit."""
     lk = result["leakage"][sample]
-    if fit == "ml":
-        ok = lk["chi2"] is not None and lk["chi2"] > 0 and lk["sigma_alpha"] > 1e-6
-        return (lk["alpha"], lk["sigma_alpha"]) if ok else (np.nan, np.nan)
-    return tuple(lk[fit]["alpha"]) if lk[fit] else (np.nan, np.nan)
+    a, e = lk["gls"] if "gls" in lk else (lk["alpha"], lk["sigma_alpha"])
+    return (a, e) if a is not None and e is not None else (np.nan, np.nan)
 
 
 def leak_stats(a, e, truth):
