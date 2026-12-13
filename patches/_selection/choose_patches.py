@@ -1,0 +1,67 @@
+"""Write patches/<name>/tiles.txt for the proposed first patches.
+
+A pixel patch is every v2.0.1 tile (a tile holding calibrated galaxies) whose
+centre falls in the order-3 NESTED pixel. A custom block grows from seed tiles:
+`buffer` adds the tiles nearest the seed set; `sharp` grows contiguously, each
+step adding the frontier tile (centre within 0.75 deg of the block) with the
+smallest median PSF FWHM.
+"""
+
+from pathlib import Path
+
+import healpy as hp
+import numpy as np
+import pandas as pd
+
+from tiles import blitz, centre, pix8
+
+D = Path(__file__).parent
+ts = pd.read_csv(D / "tile_stats.csv", dtype={"tile": str})
+ts = ts[ts.n_gal > 0].reset_index(drop=True)
+ra, dec = centre(ts.tile)
+vec = hp.ang2vec(ra, dec, lonlat=True)
+pix = pix8(ts.tile)
+N = 215
+
+
+def pixel(p):
+    return list(ts.tile[pix == p])
+
+
+def dist_to(seed):
+    s = vec[ts.tile.isin(seed).to_numpy()]
+    return np.degrees(np.arccos(np.clip(vec @ s.T, -1, 1))).min(1)
+
+
+def buffer(seed, n=N):
+    return list(ts.tile[np.argsort(dist_to(seed), kind="stable")[:n]])
+
+
+def sharp(seed, n=N):
+    block = set(seed)
+    fwhm = ts.fwhm_p50.fillna(9).to_numpy()
+    while len(block) < n:
+        d = dist_to(block)
+        front = np.flatnonzero((d > 0) & (d < 0.75))
+        block.add(ts.tile[front[np.argmin(fwhm[front])]])
+    return sorted(block)
+
+
+canary_box = list(ts.tile[(ra >= 330) & (ra <= 334) & (dec >= 25) & (dec <= 27)])
+
+PATCHES = {
+    "hscz-blitz": buffer(blitz()),
+    "canary-sharp": sharp(canary_box),
+    "calum-p178": pixel(178),
+}
+
+if __name__ == "__main__":
+    for name, tiles in PATCHES.items():
+        out = D.parent / name
+        out.mkdir(exist_ok=True)
+        (out / "tiles.txt").write_text("".join(f"{t}\n" for t in sorted(tiles)))
+        s = ts[ts.tile.isin(tiles)]
+        r, d = centre(s.tile)
+        print(f"{name:16s} n={len(tiles):3d} RA {r.min():.1f}-{r.max():.1f} Dec {d.min():.1f}-{d.max():.1f} "
+              f"fwhm med {s.fwhm_p50.median():.3f} tomo-tile frac {(s.n_tomo > 0).mean():.2f} "
+              f"pixels {sorted(set(pix8(s.tile).tolist()))}")

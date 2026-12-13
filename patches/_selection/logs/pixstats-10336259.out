@@ -1,0 +1,19 @@
+area 5209.557332433917 tomo 4573.756947504667
+galaxies 190512506
+/project/rrg-kyi/cdaley/unions/analyses/v2-1-0-edge/patches/_selection/pixel_stats.py:44: RuntimeWarning: invalid value encountered in divide
+  x = p - (np.bincount(pix, w * p, NPIX) / sw)[pix]
+/project/rrg-kyi/cdaley/unions/analyses/v2-1-0-edge/patches/_selection/pixel_stats.py:45: RuntimeWarning: invalid value encountered in divide
+  y = e - (np.bincount(pix, w * e, NPIX) / sw)[pix]
+/project/rrg-kyi/cdaley/unions/analyses/v2-1-0-edge/patches/_selection/pixel_stats.py:50: RuntimeWarning: invalid value encountered in divide
+  alpha = num / den
+/project/rrg-kyi/cdaley/unions/analyses/v2-1-0-edge/patches/_selection/pixel_stats.py:55: RuntimeWarning: invalid value encountered in divide
+  return alpha, np.sqrt(var) / den
+/project/rrg-kyi/cdaley/unions/analyses/v2-1-0-edge/patches/_selection/pixel_stats.py:91: RuntimeWarning: invalid value encountered in divide
+  out["mean_psf_e1"] = np.bincount(pix, w * p1, NPIX) / out["sum_w"]
+/project/rrg-kyi/cdaley/unions/analyses/v2-1-0-edge/patches/_selection/pixel_stats.py:92: RuntimeWarning: invalid value encountered in divide
+  out["mean_psf_e2"] = np.bincount(pix, w * p2, NPIX) / out["sum_w"]
+/project/rrg-kyi/cdaley/unions/analyses/v2-1-0-edge/patches/_selection/pixel_stats.py:93: RuntimeWarning: invalid value encountered in divide
+  out["rms_psf_e"] = np.sqrt(np.bincount(pix, w * (p1**2 + p2**2), NPIX) / out["sum_w"])
+global alpha 0.0013508936626592635 bin4 0.014067113476017997
+stars 11184009 median fwhm 0.7194734403610229
+psf stars 5397429
