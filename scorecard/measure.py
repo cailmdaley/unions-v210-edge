@@ -475,7 +475,8 @@ def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, 
     name → ``((θ, ξ₊), (θ, ξ₋))`` fiducial theory of the sample's n(z)
     (:func:`release_theory`). ``area_deg2`` defaults to the occupied area of
     the galaxies on an nside-4096 map. ``npatch`` (jackknife regions) defaults
-    to one per ~deg². ``workspaces``: a dict, filled per sample with the
+    to one per ~deg². Samples without galaxies (no tomographic bins outside
+    the DR6 photometry footprint) are left out. ``workspaces``: a dict, filled per sample with the
     pseudo-Cℓ mode coupling on first use and reused after (pass the same dict
     for catalogues with the same positions and weights). ``keep_inputs``: each
     leakage sample also returns its fit inputs (τ, templates, V0, W, M_cen) as
@@ -485,8 +486,9 @@ def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, 
     ra_all, dec_all = gal["RA"].to_numpy(float), gal["Dec"].to_numpy(float)
     area = area_deg2 or occupied_area(ra_all, dec_all)
     npatch = npatch or max(20, int(round(area)))
-    out = dict(meta=dict(area_deg2=area, npatch=npatch, blind=blind, samples=list(samples)))
     subs = {name: sample(gal, name) for name in samples}
+    subs = {name: v for name, v in subs.items() if len(v["w"])}
+    out = dict(meta=dict(area_deg2=area, npatch=npatch, blind=blind, samples=list(subs)))
     if "shear" in parts:
         out["shear"] = {k: shear_info(v, area) for k, v in subs.items()}
     if stars is not None and ("stars" in parts or "leakage" in parts):

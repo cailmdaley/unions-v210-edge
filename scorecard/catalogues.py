@@ -246,7 +246,8 @@ def build_new(runs, tiles, out, *, size_min=0.4, estimator="joint"):
     record["estimator"] = estimator
     record["weight_table"] = response.table_to_dict(table)
     record["bins"] = {"column": "TOM_BIN_ID", "records": {}}
-    for b in range(1, width):
+    present = set(np.unique(np.concatenate([x["TOM_BIN_ID"] for x in rows])).tolist())
+    for b in sorted(present - {0}):
         eb = response.estimate(per_bin[b], table)
         _, _, cb = response.jackknife(per_bin[b], table)
         record["bins"]["records"][str(b)] = response.record(dict(eb, total=eb[estimator]), "des", cb)
