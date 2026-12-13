@@ -263,9 +263,9 @@ def cosebis_b(theta, xip, xim, cov, nmodes, cut, keep_e):
     return out
 
 
-def bmodes(s, npatch, threads, *, blind=True, nmodes=6, nrot=20, lmax=4096):
+def bmodes(s, npatch, threads, *, blind=True, nmodes=6, nrot=20, lmax=4096, workspace=None):
     """Configuration-space COSEBIs B_n and pure-mode ξ_B, and harmonic
-    pseudo-Cℓ BB, of one sample."""
+    pseudo-Cℓ BB, of one sample. ``workspace``: see :func:`pseudo_cl_bb`."""
     from sp_validation import b_modes
 
     ra, dec, w = s["RA"], s["Dec"], s["w"]
@@ -297,13 +297,20 @@ def bmodes(s, npatch, threads, *, blind=True, nmodes=6, nrot=20, lmax=4096):
         out["pure_eb"].update(xip_E=eb["xip_E"].tolist(), xim_E=eb["xim_E"].tolist())
     del gg, xip, xim, eb
     if nrot:
-        out["pseudo_cl"] = pseudo_cl_bb(ra, dec, w, e1, e2, lmax, nrot, keep_e=not blind)
+        out["pseudo_cl"] = pseudo_cl_bb(ra, dec, w, e1, e2, lmax, nrot, keep_e=not blind,
+                                        workspace=workspace)
     return out
 
 
-def pseudo_cl_bb(ra, dec, w, e1, e2, lmax, nrot, keep_e=False):
+def pseudo_cl_bb(ra, dec, w, e1, e2, lmax, nrot, keep_e=False, workspace=None):
     """Decoupled pseudo-Cℓ BB of a catalogue field (NaMaster), its shape-noise
-    bias and scatter from ``nrot`` random rotations of the shapes."""
+    bias and scatter from ``nrot`` random rotations of the shapes.
+
+    The mode coupling depends on positions and weights alone. ``workspace``
+    is a dict: an ``NmtWorkspace`` under ``"ws"`` is used as the coupling of
+    these positions and weights, and one is computed and stored there if
+    absent, so catalogues sharing a geometry (mock twins) compute it once.
+    """
     import pymaster as nmt
 
     th, ph = np.radians(90.0 - dec), np.radians(ra)
@@ -311,11 +318,13 @@ def pseudo_cl_bb(ra, dec, w, e1, e2, lmax, nrot, keep_e=False):
     b = nmt.NmtBin.from_edges(edges[:-1], edges[1:])
 
     def field(a1, a2):
-        return nmt.NmtFieldCatalog(positions=[th, ph], weights=w, field=[a1, -a2], lmax=lmax, lmax_mask=lmax, spin=2)
+        return nmt.NmtFieldCatalog(positions=[th, ph], weights=w, field=[a1, -a2], lmax=b.lmax, lmax_mask=b.lmax, spin=2)
 
     f = field(e1, e2)
-    ws = nmt.NmtWorkspace()
-    ws.compute_coupling_matrix(f, f, b)
+    workspace = {} if workspace is None else workspace
+    if "ws" not in workspace:
+        workspace["ws"] = nmt.NmtWorkspace.from_fields(f, f, b)
+    ws = workspace["ws"]
     cl = ws.decouple_cell(nmt.compute_coupled_cell(f, f))
     bb = cl[3].copy()
     ee = cl[0].copy() if keep_e else None
@@ -339,7 +348,8 @@ def pseudo_cl_bb(ra, dec, w, e1, e2, lmax, nrot, keep_e=False):
 
 
 def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, threads=32,
-            npatch=None, nrot=20, lmax=4096, parts=("shear", "stars", "leakage", "bmodes")):
+            npatch=None, nrot=20, lmax=4096, parts=("shear", "stars", "leakage", "bmodes"),
+            workspaces=None):
     """Data vectors of one patch catalogue.
 
     ``gal``, ``stars``: DataFrames in the columns of :mod:`scorecard.catalogues`
@@ -347,7 +357,9 @@ def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, 
     name → ``((θ, ξ₊), (θ, ξ₋))`` fiducial theory of the sample's n(z)
     (:func:`release_theory`). ``area_deg2`` defaults to the occupied area of
     the galaxies on an nside-4096 map. ``npatch`` (jackknife regions) defaults
-    to one per ~deg². Returns ``{"meta", "shear", "stars", "leakage",
+    to one per ~deg². ``workspaces``: a dict, filled per sample with the
+    pseudo-Cℓ mode coupling on first use and reused after (pass the same dict
+    for catalogues with the same positions and weights). Returns ``{"meta", "shear", "stars", "leakage",
     "bmodes"}``, each sample-keyed where it applies.
     """
     ra_all, dec_all = gal["RA"].to_numpy(float), gal["Dec"].to_numpy(float)
@@ -365,7 +377,9 @@ def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, 
         if "leakage" in parts:
             out["leakage"] = {k: leakage(v, st, theory[k], threads) for k, v in subs.items()}
     if "bmodes" in parts:
-        out["bmodes"] = {k: bmodes(v, npatch, threads, blind=blind, nrot=nrot, lmax=lmax) for k, v in subs.items()}
+        workspaces = {} if workspaces is None else workspaces
+        out["bmodes"] = {k: bmodes(v, npatch, threads, blind=blind, nrot=nrot, lmax=lmax,
+                                   workspace=workspaces.setdefault(k, {})) for k, v in subs.items()}
     return out
 
 
