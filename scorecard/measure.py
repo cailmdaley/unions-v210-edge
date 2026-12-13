@@ -144,7 +144,7 @@ def star_residuals(st_all):
     edge = np.minimum(np.minimum(x, CCD_NX - x), np.minimum(y, CCD_NY - y))
     fwhm_exp = {}
     for e in np.unique(exp):
-        fwhm_exp[e] = 2.355 * math.sqrt(np.median(tp[exp == e]) / 2) * 0.187
+        fwhm_exp[e] = 2.355 * math.sqrt(np.median(tp[exp == e]) / 2)
     fwhm = np.array([fwhm_exp[e] for e in exp])
     fwhm_edges = np.quantile(fwhm, np.linspace(0, 1, 7))
     fwhm_edges[-1] += 1e-9
@@ -277,7 +277,11 @@ def leakage(s, st, xi_pm, threads, keep_inputs=False, sample_name=None):
     inp = leakage_fit.measure_sample_inputs(gal, psf, cfg, params=STAR_LEAKAGE_PARAMS,
                                             xi_plus=xi_pm[0], xi_minus=xi_pm[1], match_rho_sky=True, nside=128)
     v0 = inp["v0"]
-    ev = np.linalg.eigvalsh(v0)
+    ev, U = np.linalg.eigh(v0)
+    if ev.min() < 0:
+        # The analytic V0 carries eigenvalues down to ~1e-3 of its largest,
+        # with rounding of order |most negative|: none below that is trusted.
+        v0 = (U * np.maximum(ev, -ev.min())) @ U.T
     tau, X, w = inp["tau"], inp["design"], inp["w"]
     f = leakage_fit.fit(tau, X, v0, w, "gls")
     theta = inp["theta"]
