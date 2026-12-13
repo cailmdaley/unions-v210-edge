@@ -256,50 +256,17 @@ def corrected_alpha(a1, sa1, sl, beta, eta):
     return a, math.sqrt(sa1**2 + (beta * sl["sigma_s_de_p"]) ** 2 + (eta * sl["sigma_s_q_p"]) ** 2)
 
 
-def fit_ml(tau, design, v0, w):
-    """Maximum likelihood of ``τ = Xθ`` with the residual covariance
-    ``V(θ) = V0 + Σ θθ' W`` of noisy ρ templates: minimises
-    ``r'V(θ)⁻¹r + ln det V(θ)``. Without the ``ln det`` term (``lsq``) a large
-    |θ| inflates V and lowers χ², which runs away when the templates are noisy
-    (a single patch); with it the fit stays put. Errors from the numerical
-    Hessian of −2 ln L."""
-    from scipy import optimize
-    from shear_psf_leakage.rho_tau_cov import fit_leakage, residual_cov
-
-    k = design.shape[1]
-    wf = np.zeros((k, k) + v0.shape)
-    wf[: w.shape[0], : w.shape[1]] = w
-    g = fit_leakage(design, tau, v0, None)
-    scale = g["sigma"]
-
-    def nll(u):
-        t = u * scale
-        v = residual_cov(t, v0, wf)
-        r = tau - design @ t
-        return float(r @ np.linalg.solve(v, r) + np.linalg.slogdet(v)[1])
-
-    best = optimize.minimize(nll, g["theta"] / scale, method="Nelder-Mead",
-                             options=dict(xatol=1e-6, fatol=1e-9, maxiter=40000, maxfev=80000))
-    h, e = 1e-3, np.eye(k)
-    hess = np.array([[(nll(best.x + h * (e[i] + e[j])) - nll(best.x + h * (e[i] - e[j]))
-                       - nll(best.x - h * (e[i] - e[j])) + nll(best.x - h * (e[i] + e[j]))) / (4 * h * h)
-                      for j in range(k)] for i in range(k)])
-    theta = best.x * scale
-    cov = 2.0 * np.linalg.inv(hess) * np.outer(scale, scale)
-    r = tau - design @ theta
-    chi2 = float(r @ np.linalg.solve(residual_cov(theta, v0, wf), r))
-    return dict(theta=theta, cov=cov, sigma=np.sqrt(np.abs(np.diag(cov))), chi2=chi2, converged=bool(best.success))
-
-
 def leakage(s, st, xi_pm, threads, keep_inputs=False, sample_name=None):
     """τ₀,₂,₅ and their α, β, η, c₁, c₂ fit with ξ_sys/ξ₊ against theory ξ₊,
-    for one sample. The top level carries the maximum-likelihood fit
-    (:func:`fit_ml`); ``gls`` (templates noise-free) and ``lsq``
-    (``sp_validation.leakage_fit``'s, no ``ln det V``; None where its Hessian
-    is singular) sit beside it. ``one_point`` holds the one-point slope, the
-    star-side slopes of :func:`psf_slopes` and the corrected α, with this fit's
-    β, η (``alpha_corr``) and with v2.0.1's full-survey ones
-    (``alpha_corr_v201``)."""
+    for one sample. The fit is generalised least squares with the ρ templates
+    held fixed (``sp_validation.leakage_fit`` ``gls``): on a single patch the
+    templates are noisy enough that the release's ``lsq`` (and a likelihood
+    with ``ln det V``) find no stable minimum, while ``gls`` responds linearly
+    and without bias to injected α (mock twins). Its quoted errors are too
+    small at patch scale; the mock-twin scatter is the error to read.
+    ``one_point`` holds the one-point slope, the star-side slopes of
+    :func:`psf_slopes` and the corrected α, with this fit's β, η
+    (``alpha_corr``) and with v2.0.1's full-survey ones (``alpha_corr_v201``)."""
     from sp_validation import leakage_fit
 
     cfg = dict(min_sep=1.0, max_sep=250.0, nbins=20, sep_units="arcmin", ra_units="deg",
@@ -312,16 +279,7 @@ def leakage(s, st, xi_pm, threads, keep_inputs=False, sample_name=None):
     v0 = inp["v0"]
     ev = np.linalg.eigvalsh(v0)
     tau, X, w = inp["tau"], inp["design"], inp["w"]
-    f = fit_ml(tau, X, v0, w)
-    fg = leakage_fit.fit(tau, X, v0, w, "gls")
-    try:
-        fl = leakage_fit.fit(tau, X, v0, w, "lsq")
-    except np.linalg.LinAlgError:
-        fl = None
-
-    def params(fit):
-        return None if fit is None else {n: [float(v), float(e)] for n, v, e in zip(leakage_fit.PARAM_NAMES, fit["theta"], fit["sigma"])}
-
+    f = leakage_fit.fit(tau, X, v0, w, "gls")
     theta = inp["theta"]
     xs, xs_sig, _ = leakage_fit.xi_sys_plus(f["theta"], f["cov"], inp["m_cen"])
     xip_th = np.interp(theta, *xi_pm[0])
@@ -339,8 +297,7 @@ def leakage(s, st, xi_pm, threads, keep_inputs=False, sample_name=None):
     out = {name: float(v) for name, v in zip(leakage_fit.PARAM_NAMES, f["theta"])}
     out.update({f"sigma_{name}": float(v) for name, v in zip(leakage_fit.PARAM_NAMES, f["sigma"])})
     out.update(
-        chi2=f["chi2"], dof=dof, pte=float(stats.chi2.sf(f["chi2"], dof)), converged=f["converged"],
-        cov=np.asarray(f["cov"]).tolist(), gls=params(fg), lsq=params(fl),
+        chi2=f["chi2"], dof=dof, pte=float(stats.chi2.sf(f["chi2"], dof)), cov=np.asarray(f["cov"]).tolist(),
         v0_eigen=dict(min=float(ev.min()), max=float(ev.max())),
         theta=theta.tolist(), xi_sys_over_xi_plus=(xs / xip_th).tolist(), sigma_xi_sys_over_xi_plus=(xs_sig / xip_th).tolist(),
         bands=bands,
