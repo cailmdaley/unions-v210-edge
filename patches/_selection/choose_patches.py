@@ -38,13 +38,14 @@ def buffer(seed, n=N):
 
 
 def sharp(seed, n=N):
-    block = set(seed)
-    fwhm = ts.fwhm_p50.fillna(9).to_numpy()
-    while len(block) < n:
-        d = dist_to(block)
-        front = np.flatnonzero((d > 0) & (d < 0.75))
-        block.add(ts.tile[front[np.argmin(fwhm[front])]])
-    return sorted(block)
+    near = np.flatnonzero(dist_to(seed) < 8)
+    fwhm = ts.fwhm_p50.fillna(9).to_numpy()[near]
+    d = np.degrees(np.arccos(np.clip(vec[near] @ vec[near].T, -1, 1)))
+    inb = ts.tile.iloc[near].isin(seed).to_numpy().copy()
+    while inb.sum() < n:
+        front = np.flatnonzero(~inb & (d[:, inb].min(1) < 0.75))
+        inb[front[np.argmin(fwhm[front])]] = True
+    return list(ts.tile.iloc[near[inb]])
 
 
 canary_box = list(ts.tile[(ra >= 330) & (ra <= 334) & (dec >= 25) & (dec <= 27)])
