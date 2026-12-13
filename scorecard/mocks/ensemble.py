@@ -1,146 +1,188 @@
-"""What a twin ensemble says: theory recovery, B-mode nulls, injected α and B.
+"""What a twin ensemble says about a patch's statistics, and the data's PTEs.
 
-    run.sh ensemble.py <name>
+    run.sh ensemble.py <name> [--data data.json ...] [--nz DIR]
 
-Reads every ``measured/<name>/<variant>/sky_*.npz``, forms COSEBIs (12-83',
-modes 1-6) and pure-mode ξ_B from the fine ξ± with ``sp_validation.b_modes``'s
-operators, and writes ``ensemble/<name>.json`` and figures: per sample, the
-ensemble mean of ξ+ against the sky's theory, the COSEBI B scatter and the χ²
-of each twin against the ensemble covariance, and the recovered α and B.
+Reads ``measured/<name>/<variant>/*.json`` (``measure_twins.py``) and writes
+``ensemble/<name>/summary.json`` and figures:
+
+- **null calibration** (``clean``): for every χ²-type B-mode statistic the
+  scorecard reports (COSEBIs over 12–83′ and 1–250′, pure-mode ξ_B, pseudo-Cℓ
+  BB) the distribution of the scorecard's own PTE over pure-E twins, which is
+  uniform when its error model is right, and the twin scatter of each element
+  against the scorecard's quoted error;
+- **leakage**: α (lsq and gls) on clean twins, true α = 0, and on α-injected
+  twins, true α = ``ALPHA``: bias, scatter, and the coverage of the quoted
+  1σ error;
+- **B injection**: mean recovered pseudo-Cℓ BB against the injected spectrum;
+- **E sanity**: twin mean ξ+ against the release theory of each sample;
+- each ``--data`` file (a blinded ``measure`` output of the real patch) gets
+  empirical PTEs: the fraction of clean twins with a χ² at least the data's,
+  and the twin-scatter significance of its α.
 """
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
-from twins import LMAX, ROOT
+from measure_twins import ALPHA, B_SCALE, NZ
+from twins import B_AMPLITUDE, ROOT
 
-SCALE_CUT = (12.0, 83.0)
-NMODES = 6
-REPORT = np.geomspace(1.0, 250.0, 21)
+STATS = {
+    "cosebis_12_83": lambda b: b["cosebis"]["12_83"],
+    "cosebis_1_250": lambda b: b["cosebis"]["1_250"],
+    "pure_eb": lambda b: b["pure_eb"],
+}
 
 
 def load(name, variant):
-    files = sorted((ROOT / "measured" / name / variant).glob("sky_*.npz"))
-    parts = [dict(np.load(f)) for f in files]
-    data = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
-    data["sky"] = np.concatenate(
-        [np.full(len(p["all_alpha"]), int(f.stem[4:])) for f, p in zip(files, parts)]
-    )
-    return data
+    files = sorted((ROOT / "measured" / name / variant).glob("sky_*.json"))
+    return [json.loads(f.read_text()) for f in files]
 
 
-def edges():
-    return np.geomspace(0.08, 300.0, 1001)
+def chi2_of(stat):
+    """χ² and PTE of a B-mode block as the scorecard reports them."""
+    if "chi2_B" in stat:
+        return stat["chi2_B"], stat["pte_B"]
+    return stat["chi2_noise_only"], stat["pte_noise_only"]
 
 
-def operators(weight):
-    from sp_validation.b_modes import cosebis_operator, pure_eb_operator
-
-    e = edges()
-    centres = np.sqrt(e[:-1] * e[1:])
-    cos = cosebis_operator(centres, e[:-1], e[1:], SCALE_CUT, NMODES)
-    eb, _, report = pure_eb_operator(weight, e, REPORT)
-    return cos, eb, report
+def b_stats(result, sample):
+    b = result["bmodes"][sample]
+    out = {k: chi2_of(f(b)) for k, f in STATS.items()}
+    if "pseudo_cl" in b:
+        out["pseudo_cl_bb"] = chi2_of(b["pseudo_cl"])
+    return out
 
 
-def theory_xi(cl_ee, theta_arcmin):
-    """Flat-sky ξ± of an E-mode spectrum (``ell = 0..lmax``)."""
-    from scipy.special import jv
-
-    ell = np.arange(len(cl_ee))
-    t = np.radians(np.asarray(theta_arcmin) / 60)[:, None]
-    k = ell * cl_ee / (2 * np.pi)
-    return (k * jv(0, ell * t)).sum(1), (k * jv(4, ell * t)).sum(1)
+def leak(result, sample, fit):
+    lk = result["leakage"][sample]
+    if fit == "lsq":
+        return lk["alpha"], lk["sigma_alpha"]
+    return tuple(lk["gls"]["alpha"])
 
 
-def chi2_stats(vectors):
-    """χ² of each vector against the others' mean and covariance, with Hartlap."""
-    n, d = vectors.shape
-    mean = vectors.mean(0)
-    cov = np.cov(vectors, rowvar=False)
-    inv = np.linalg.inv(cov) * (n - d - 2) / (n - 1)
-    r = vectors - mean
-    return np.einsum("ij,jk,ik->i", r, inv, r), mean, cov
-
-
-def main(name):
+def summarise(name, datas):
     import matplotlib.pyplot as plt
 
-    out = ROOT / "ensemble"
-    out.mkdir(exist_ok=True)
-    variants = [v.name for v in (ROOT / "measured" / name).iterdir()]
-    data = {v: load(name, v) for v in variants}
-    clean = data["clean"]
-    samples = sorted({k.split("_")[0] for k in clean if k.endswith("_xip")})
-    with np.load(next((ROOT / "skies").glob("sky_*.npz"))) as sky:
-        theory_kk = sky["theory_kk"]
-    ell = np.arange(LMAX + 1, dtype=float)
-    spin = np.zeros_like(ell)
-    spin[2:] = (ell[2:] + 2) * (ell[2:] - 1) / (ell[2:] * (ell[2:] + 1))
-    report = {"n_twins": int(len(clean["sky"])), "n_skies": int(len(set(clean["sky"])))}
-    fig, axes = plt.subplots(2, len(samples), figsize=(3.2 * len(samples), 6))
+    clean = load(name, "clean")
+    samples = clean[0]["meta"]["samples"]
+    summary = dict(name=name, n_clean=len(clean), area_deg2=clean[0]["meta"]["area_deg2"])
+    variants = {v: load(name, v) for v in ("alpha", "bmode")}
+    summary.update({f"n_{v}": len(r) for v, r in variants.items()})
+    keys = list(b_stats(clean[0], samples[0]))
+    fig, axes = plt.subplots(len(keys), len(samples), figsize=(2.6 * len(samples), 2.2 * len(keys)),
+                             sharex=True, squeeze=False)
     for j, s in enumerate(samples):
-        row = 4 if s == "all" else int(s[3:]) - 1
-        weight = clean[f"{s}_weight"].mean(0)
-        cos, eb, rep = operators(weight)
-        stats = {}
-        for v, d in data.items():
-            xi = np.hstack([d[f"{s}_xip"], d[f"{s}_xim"]])
-            cosebis = xi @ cos.T
-            pure = xi @ eb.T
-            nrep = len(rep) - 1
-            xi_b = pure[:, 2 * nrep : 4 * nrep]
-            stats[v] = dict(
-                En_mean=cosebis[:, :NMODES].mean(0).tolist(),
-                Bn_mean=cosebis[:, NMODES:].mean(0).tolist(),
-                Bn_std=cosebis[:, NMODES:].std(0, ddof=1).tolist(),
-                xiB_mean=xi_b.mean(0).tolist(),
-                xiB_std=xi_b.std(0, ddof=1).tolist(),
-                alpha_mean=float(d[f"{s}_alpha"].mean()),
-                alpha_std=float(d[f"{s}_alpha"].std(ddof=1)),
+        per = {k: np.array([b_stats(r, s)[k] for r in clean]) for k in keys}
+        block = {}
+        for i, k in enumerate(keys):
+            chi2, pte = per[k].T
+            block[k] = dict(
+                pte_frac_below_0p05=float(np.mean(pte < 0.05)),
+                pte_frac_below_0p01=float(np.mean(pte < 0.01)),
+                pte_median=float(np.median(pte)),
+                chi2_mean=float(chi2.mean()),
+                chi2_p95=float(np.percentile(chi2, 95)),
             )
-            if v == "clean":
-                chi2, _, _ = chi2_stats(cosebis[:, NMODES:])
-                stats[v]["Bn_chi2_mean_over_dof"] = float(chi2.mean() / NMODES)
-        report[s] = stats
-        theta = clean[f"{s}_meanr"].mean(0)
-        xip_t, _ = theory_xi(theory_kk[row] * spin, theta)
-        xip = clean[f"{s}_xip"]
-        ax = axes[0, j]
-        coarse = np.searchsorted(edges(), REPORT) - 1
-        binned = np.add.reduceat(xip * clean[f"{s}_weight"], coarse[:-1], axis=1) / np.add.reduceat(
-            clean[f"{s}_weight"], coarse[:-1], axis=1
-        )
-        tb = np.add.reduceat(xip_t * weight, coarse[:-1]) / np.add.reduceat(weight, coarse[:-1])
-        r = np.sqrt(REPORT[:-1] * REPORT[1:])
-        ax.errorbar(r, r * binned.mean(0), r * binned.std(0, ddof=1) / np.sqrt(len(xip)), fmt="o", ms=3, label="twin mean")
-        ax.fill_between(r, r * (binned.mean(0) - binned.std(0)), r * (binned.mean(0) + binned.std(0)), alpha=0.2, label="1 twin")
-        ax.plot(r, r * tb, "k-", label="theory")
-        ax.set_xscale("log")
-        ax.set_title(s)
-        ax.set_xlabel("θ [arcmin]")
-        if j == 0:
-            ax.set_ylabel("θ ξ+")
-            ax.legend(fontsize=7)
-        report[s]["xip_mean_over_theory_12_83"] = float(
-            np.sum((binned.mean(0) * (r > 12) * (r < 83))) / np.sum(tb * (r > 12) * (r < 83))
-        )
-        ax = axes[1, j]
-        n = np.arange(1, NMODES + 1)
-        for v, d in stats.items():
-            ax.errorbar(n + 0.1 * variants.index(v), d["Bn_mean"], d["Bn_std"], fmt="o", ms=3, label=v)
-        ax.axhline(0, color="k", lw=0.5)
-        ax.set_xlabel("COSEBI n")
-        if j == 0:
-            ax.set_ylabel("B_n (mean ± 1 twin)")
-            ax.legend(fontsize=7)
+            ax = axes[i, j]
+            ax.hist(pte, bins=np.linspace(0, 1, 11), color="0.5")
+            ax.axhline(len(pte) / 10, color="k", lw=0.8)
+            ax.set_title(f"{s} {k}", fontsize=7)
+        b0 = clean[0]["bmodes"][s]
+        for cut in ("12_83", "1_250"):
+            bn = np.array([r["bmodes"][s]["cosebis"][cut]["Bn"] for r in clean])
+            sig = np.array([r["bmodes"][s]["cosebis"][cut]["sigma_Bn"] for r in clean])
+            block[f"cosebis_{cut}"]["twin_std_over_quoted_sigma"] = (bn.std(0, ddof=1) / sig.mean(0)).tolist()
+        if "pseudo_cl" in b0:
+            cl = np.array([r["bmodes"][s]["pseudo_cl"]["cl_bb"] for r in clean])
+            sig = np.array([r["bmodes"][s]["pseudo_cl"]["sigma_noise_only"] for r in clean])
+            block["pseudo_cl_bb"]["twin_std_over_quoted_sigma"] = (cl.std(0, ddof=1) / sig.mean(0)).tolist()
+            block["pseudo_cl_bb"]["twin_mean_over_std"] = (cl.mean(0) / cl.std(0, ddof=1) * np.sqrt(len(cl))).tolist()
+            if variants["bmode"]:
+                ell = np.array(b0["pseudo_cl"]["ell"])
+                injected = B_SCALE**2 * B_AMPLITUDE * np.exp(-((ell / 2000) ** 2))
+                got = np.array([r["bmodes"][s]["pseudo_cl"]["cl_bb"] for r in variants["bmode"]])
+                block["bmode_injection"] = dict(
+                    ell=ell.tolist(), injected=injected.tolist(),
+                    recovered_over_injected=(got.mean(0) / injected).tolist(),
+                    error_of_ratio=(got.std(0, ddof=1) / np.sqrt(len(got)) / injected).tolist(),
+                    detection_chi2_median=float(np.median([chi2_of(r["bmodes"][s]["pseudo_cl"])[0] for r in variants["bmode"]])),
+                    cosebis_12_83_pte_median=float(np.median([r["bmodes"][s]["cosebis"]["12_83"]["pte_B"] for r in variants["bmode"]])),
+                )
+        if "leakage" in clean[0]:
+            for fit in ("lsq", "gls"):
+                for v, truth, runs in (("clean", 0.0, clean), ("alpha", ALPHA, variants["alpha"])):
+                    if not runs:
+                        continue
+                    a, e = np.array([leak(r, s, fit) for r in runs]).T
+                    block[f"alpha_{fit}_{v}"] = dict(
+                        truth=truth, mean=float(a.mean()), median=float(np.median(a)),
+                        bias=float(a.mean() - truth), twin_std=float(a.std(ddof=1)),
+                        quoted_sigma_median=float(np.median(e)),
+                        coverage_1sigma=float(np.mean(np.abs(a - truth) < e)),
+                    )
+        xip = np.array([r["bmodes"][s]["xi"]["xip"] for r in clean])
+        theta = np.array(clean[0]["bmodes"][s]["xi"]["theta"])
+        block["xip_twin_mean"] = dict(theta=theta, xip=xip.mean(0), err=xip.std(0, ddof=1) / np.sqrt(len(xip)))
+        for label, data in datas.items():
+            ds = b_stats(data, s)
+            emp = {k: float(np.mean(per[k][:, 0] >= ds[k][0])) for k in keys}
+            row = dict(empirical_pte=emp, quoted_pte={k: ds[k][1] for k in keys})
+            if "leakage" in data:
+                for fit in ("lsq", "gls"):
+                    a = leak(data, s, fit)[0]
+                    tw = np.array([leak(r, s, fit)[0] for r in clean])
+                    row[f"alpha_{fit}"] = dict(value=a, twin_std=float(tw.std(ddof=1)),
+                                               sigma_from_twins=float((a - tw.mean()) / tw.std(ddof=1)))
+            block.setdefault("data", {})[label] = row
+        summary[s] = block
+    out = ROOT / "ensemble" / name
+    out.mkdir(parents=True, exist_ok=True)
+    fig.supxlabel("scorecard PTE on pure-E twins (flat if its errors are right)")
     fig.tight_layout()
-    fig.savefig(out / f"{name}.png", dpi=120)
-    (out / f"{name}.json").write_text(json.dumps(report, indent=1))
-    print(json.dumps(report, indent=1))
+    fig.savefig(out / "null_ptes.png", dpi=110)
+    xi_figure(summary, samples, out)
+    (out / "summary.json").write_text(json.dumps(summary, indent=1, default=lambda o: np.asarray(o).tolist()))
+    return summary
+
+
+def xi_figure(summary, samples, out):
+    import matplotlib.pyplot as plt
+
+    from scorecard import measure
+
+    theory = measure.release_theory(NZ, None)
+    fig, axes = plt.subplots(1, len(samples), figsize=(2.8 * len(samples), 2.6), squeeze=False)
+    for ax, s in zip(axes[0], samples):
+        x = summary[s]["xip_twin_mean"]
+        t = x["theta"]
+        keep = (t > 1) & (t < 250)
+        coarse = np.geomspace(1, 250, 16)
+        idx = np.digitize(t[keep], coarse)
+        tb = np.array([t[keep][idx == i].mean() for i in range(1, len(coarse))])
+        xb = np.array([x["xip"][keep][idx == i].mean() for i in range(1, len(coarse))])
+        eb = np.array([np.sqrt(np.mean(x["err"][keep][idx == i] ** 2) / max(1, (idx == i).sum())) for i in range(1, len(coarse))])
+        ax.errorbar(tb, tb * xb * 1e4, tb * eb * 1e4, fmt="o", ms=3, label="twin mean")
+        th, xp = theory[s][0]
+        ax.plot(th, th * np.asarray(xp) * 1e4, "k-", lw=1, label="release theory")
+        ax.set_xscale("log")
+        ax.set_title(s, fontsize=8)
+        ax.set_xlabel("θ [arcmin]")
+    axes[0, 0].set_ylabel(r"$\theta\,\xi_+ \times 10^4$")
+    axes[0, 0].legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(out / "xip_vs_theory.png", dpi=110)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("name")
+    parser.add_argument("--data", nargs="*", default=[])
+    args = parser.parse_args()
+    datas = {Path(p).stem: json.loads(Path(p).read_text()) for p in args.data}
+    summary = summarise(args.name, datas)
+    print(json.dumps({k: v for k, v in summary.items() if not isinstance(v, dict) or "xip_twin_mean" not in v}, indent=1))
+    for s in summary:
+        if isinstance(summary[s], dict) and "xip_twin_mean" in summary[s]:
+            print(s, json.dumps({k: v for k, v in summary[s].items() if k != "xip_twin_mean"}, indent=1, default=lambda o: np.asarray(o).tolist()))
