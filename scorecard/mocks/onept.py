@@ -51,36 +51,48 @@ def load(release):
     return cat
 
 
-def pixel_twins(cat, sel, alm, seed, pixel, n, threads):
+def pixel_twins(cat, sels, pixels, alm, seed, n, threads):
+    """Data, twin and noise-only α of each pixel in ``pixels`` (galaxy
+    indices ``sels``), reading the sky for all of them in one synthesis per
+    tomographic bin."""
     from sp_validation.mocks.painted import evaluate_alm, rotate_positions, shear_alm
 
-    ra, dec = cat["RA"][sel].astype(float), cat["Dec"][sel].astype(float)
-    w = cat["w_des"][sel].astype(float)
-    p1, p2 = cat["e1_PSF"][sel].astype(float), cat["e2_PSF"][sel].astype(float)
-    tom = cat["TOM_BIN_ID"][sel]
-    size = len(ra)
-    # Pixels are diamonds, so their bounding caps overlap: a 4° gap suffices here.
-    rotations, _ = placements(ra, dec, n, seed * 1000 + pixel, gap=4.0)
-    moved = [rotate_positions(ra, dec, r) for r in rotations]
-    ra_r = np.concatenate([m[0] for m in moved])
-    dec_r = np.concatenate([m[1] for m in moved])
-    turn = np.exp(-2j * np.concatenate([m[2] for m in moved]))
-    del moved
-    rows = np.tile(np.where(tom > 0, tom - 1, 4), n)
-    s = np.zeros(size * n, complex)
+    ra_r, dec_r, turn, rows = [], [], [], []
+    for sel, pixel in zip(sels, pixels):
+        ra, dec = cat["RA"][sel].astype(float), cat["Dec"][sel].astype(float)
+        # Pixels are diamonds, so their bounding caps overlap: a 4° gap suffices here.
+        rotations, _ = placements(ra, dec, n, seed * 1000 + pixel, gap=4.0)
+        for r in rotations:
+            m = rotate_positions(ra, dec, r)
+            ra_r.append(m[0])
+            dec_r.append(m[1])
+            turn.append(np.exp(-2j * m[2]))
+        tom = cat["TOM_BIN_ID"][sel]
+        rows.append(np.tile(np.where(tom > 0, tom - 1, 4), n))
+    ra_r, dec_r, turn, rows = (np.concatenate(x) for x in (ra_r, dec_r, turn, rows))
+    s = np.zeros(len(rows), complex)
     for r in np.unique(rows):
         pick = rows == r
         elm = shear_alm(alm[r])
         g = evaluate_alm(np.stack([elm, np.zeros_like(elm)]), ra_r[pick], dec_r[pick],
                          nthreads=threads)
         s[pick] = (g[0] + 1j * g[1]) * turn[pick]
-    s = (s.real + 1j * POL_FACTOR * s.imag).reshape(n, size)
-    rng = np.random.default_rng(np.random.SeedSequence([seed, pixel], spawn_key=(3,)))
-    noise = np.hypot(cat["e1"][sel], cat["e2"][sel]).astype(float) * np.exp(
-        2j * rng.uniform(0, np.pi, (n, size)))
-    e = (s + noise) / (1 + np.conj(s) * noise)
-    data = alpha(w, cat["e1"][sel].astype(float), cat["e2"][sel].astype(float), p1, p2)
-    return data, alpha(w, e.real, e.imag, p1, p2), alpha(w, noise.real, noise.imag, p1, p2)
+    del ra_r, dec_r, turn, rows
+    s = s.real + 1j * POL_FACTOR * s.imag
+    out, start = [], 0
+    for sel, pixel in zip(sels, pixels):
+        size = len(sel)
+        sp = s[start:start + size * n].reshape(n, size)
+        start += size * n
+        w = cat["w_des"][sel].astype(float)
+        p1, p2 = cat["e1_PSF"][sel].astype(float), cat["e2_PSF"][sel].astype(float)
+        rng = np.random.default_rng(np.random.SeedSequence([seed, pixel], spawn_key=(3,)))
+        noise = np.hypot(cat["e1"][sel], cat["e2"][sel]).astype(float) * np.exp(
+            2j * rng.uniform(0, np.pi, (n, size)))
+        e = (sp + noise) / (1 + np.conj(sp) * noise)
+        data = alpha(w, cat["e1"][sel].astype(float), cat["e2"][sel].astype(float), p1, p2)
+        out.append((data, alpha(w, e.real, e.imag, p1, p2), alpha(w, noise.real, noise.imag, p1, p2)))
+    return out
 
 
 if __name__ == "__main__":
@@ -93,6 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("--pixels", type=int, nargs="*")
     parser.add_argument("--min-galaxies", type=int, default=200_000)
     parser.add_argument("--out", default="all")
+    parser.add_argument("--batch", type=int, default=150_000_000)
     args = parser.parse_args()
     threads = int(os.environ.get("OMP_NUM_THREADS", 1))
     start = time.perf_counter()
@@ -106,14 +119,23 @@ if __name__ == "__main__":
     with np.load(ROOT / "skies" / f"sky_{args.seed:04d}.npz") as saved:
         alm = saved["alm"]
     data, twins, noise = [], [], []
+    # Group pixels so each synthesis covers ~args.batch galaxy placements.
+    groups, cur = [], []
     for p in pixels:
-        sel = order[edges[p]:edges[p + 1]]
-        d, t, n = pixel_twins(cat, sel, alm, args.seed, p, args.placements, threads)
-        data.append(d)
-        twins.append(t)
-        noise.append(n)
-        print(f"[{time.perf_counter() - start:6.0f}s] pixel {p}: {len(sel)} gal, data "
-              f"{d:+.4f}, twins {t.mean():+.4f} ± {t.std():.4f}", flush=True)
+        cur.append(p)
+        if sum(counts[q] for q in cur) * args.placements >= args.batch:
+            groups.append(cur)
+            cur = []
+    groups += [cur] if cur else []
+    for group in groups:
+        sels = [order[edges[p]:edges[p + 1]] for p in group]
+        for p, sel, (d, t, n) in zip(group, sels, pixel_twins(cat, sels, group, alm, args.seed,
+                                                              args.placements, threads)):
+            data.append(d)
+            twins.append(t)
+            noise.append(n)
+            print(f"[{time.perf_counter() - start:6.0f}s] pixel {p}: {len(sel)} gal, data "
+                  f"{d:+.4f}, twins {t.mean():+.4f} ± {t.std():.4f}", flush=True)
     out = ROOT / "onept" / args.out
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / f"sky_{args.seed:04d}.npz", pixels=np.array(pixels), n_gal=counts[pixels],
