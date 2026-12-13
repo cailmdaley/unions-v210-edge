@@ -175,9 +175,14 @@ def headline(sc, labels):
             row(f"{s}: N, n_eff, σ_e, info", f"{so['n_gal']:,}, {so['n_eff']:.2f}, {so['sigma_e']:.3f}, {so['information']:.1f}",
                 f"{sn['n_gal']:,}, {sn['n_eff']:.2f}, {sn['sigma_e']:.3f}, {sn['information']:.1f}")
     for s in SAMPLES:
-        po_, pn_ = _get(o, "shear", s, "one_point"), _get(n, "shear", s, "one_point")
+        po_, pn_ = _get(o, "leakage", s, "one_point"), _get(n, "leakage", s, "one_point")
         if po_ and pn_:
-            row(f"{s}: α one-point (e on PSF e)", fmt(po_["alpha"], po_["sigma_alpha"], 1, 4), fmt(pn_["alpha"], pn_["sigma_alpha"], 1, 4))
+            row(f"{s}: α one-point (e on PSF e)", fmt(po_["alpha_1pt"], po_["sigma_alpha_1pt"], 1, 4), fmt(pn_["alpha_1pt"], pn_["sigma_alpha_1pt"], 1, 4))
+            row(f"{s}: s_de|p, s_q|p (stars ×10³)", f"{po_['s_de_p'] * 1e3:+.2f}, {po_['s_q_p'] * 1e3:+.2f}", f"{pn_['s_de_p'] * 1e3:+.2f}, {pn_['s_q_p'] * 1e3:+.2f}")
+            row(f"{s}: α one-point corrected (v2.0.1 β, η)", fmt(po_.get("alpha_corr_v201"), po_.get("sigma_alpha_corr_v201"), 1, 4),
+                fmt(pn_.get("alpha_corr_v201"), pn_.get("sigma_alpha_corr_v201"), 1, 4))
+            row(f"{s}: α one-point corrected (own β, η)", fmt(po_["alpha_corr"], po_["sigma_alpha_corr"], 1, 4), fmt(pn_["alpha_corr"], pn_["sigma_alpha_corr"], 1, 4))
+            row(f"{s}: stars ⟨δT/T⟩ ×10³ (galaxy-weighted)", f"{po_['mean_dT_over_T'] * 1e3:+.2f}", f"{pn_['mean_dT_over_T'] * 1e3:+.2f}")
         lo, ln = _get(o, "leakage", s), _get(n, "leakage", s)
         if lo and ln:
             row(f"{s}: α τ-fit ML", fmt(lo["alpha"], lo["sigma_alpha"]), fmt(ln["alpha"], ln["sigma_alpha"]))
@@ -209,11 +214,13 @@ def headline(sc, labels):
         rows.append(f"Paired: {pr['n_matched']:,} galaxies in both ({pr['new_only']:,} new only, {pr['old_only']:,} old only); "
                     f"same tomographic bin {100 * pr['bin_agreement']:.1f}%.")
         rows.append("")
-        rows.append("| sample | Δα (new − old, matched) | rms Δe | ⟨Δe₁⟩, ⟨Δe₂⟩ ×10⁴ |")
-        rows.append("|---|---|---|---|")
+        rows.append("| sample | n matched | Δα (on v2.0.1 PSF) | Δα corrected | amplitude new/old | R ratio | rms Δe | ⟨Δe₁⟩, ⟨Δe₂⟩ ×10⁴ |")
+        rows.append("|---|---|---|---|---|---|---|---|")
         for s_, v in pr["samples"].items():
-            rows.append(f"| {s_} | {fmt(v['delta_alpha'], v['sigma_delta_alpha'], 1, 4)} | {v['rms_d']:.3f} | "
-                        f"{v['mean_d1'] * 1e4:+.1f}, {v['mean_d2'] * 1e4:+.1f} |")
+            rows.append(f"| {s_} | {v['n']:,} | {fmt(v['delta_alpha'], v['sigma_delta_alpha'], 1, 4)} | "
+                        f"{fmt(v.get('delta_alpha_corr'), v.get('sigma_delta_alpha_corr'), 1, 4)} | "
+                        f"{v['amplitude']:.4f} ± {v['sigma_amplitude']:.4f} | {v.get('response_ratio', float('nan')):.4f} | "
+                        f"{v['rms_d']:.3f} | {v['mean_d1'] * 1e4:+.1f}, {v['mean_d2'] * 1e4:+.1f} |")
     return "\n".join(rows) + "\n"
 
 

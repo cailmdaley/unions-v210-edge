@@ -221,6 +221,41 @@ def xi_theory(z, nz):
     return rho_tau.fiducial_xi_pm(z, nz, cosmo=theory.normalize_params(None))
 
 
+# β, η of the full-survey v2.0.1 τ fit (maximum likelihood, sky-matched; the
+# inputs of analyses/v2.0.1-psf-leakage), per sample: the fixed coefficients
+# that turn a one-point slope into a galaxy-side α.
+BETA_ETA_V201 = {"all": (0.9448, 0.8868), "bin1": (0.8163, 0.4649), "bin2": (0.6478, 0.4470),
+                 "bin3": (0.9972, 0.6603), "bin4": (0.9989, 0.9187)}
+
+
+def psf_slopes(s, st):
+    """Star-side terms that separate the one-point slope from α. With
+    ``e = α p + β (e* − p) + η q``, regressing ``e`` on ``p`` gives
+    ``α + β s_de|p + η s_q|p``, where ``s_de|p`` and ``s_q|p`` are the slopes of
+    ``e* − p`` and ``q = e*(1 − T_p/T*)`` on ``p`` over the PSF stars, weighted
+    to the sample's galaxy density. Also the star-weighted mean δT/T. Errors
+    from a delete-one-exposure jackknife."""
+    from shear_psf_leakage.rho_tau_cov import star_sky_weights
+
+    ra, dec = st["RA"].to_numpy(float), st["DEC"].to_numpy(float)
+    ws = star_sky_weights(s["RA"], s["Dec"], s["w"], ra, dec, nside=128, units="deg")
+    p = np.array([st["HSM_G1_PSF"], st["HSM_G2_PSF"]], float)
+    es = np.array([st["HSM_G1_STAR"], st["HSM_G2_STAR"]], float)
+    tp, ts = st["HSM_T_PSF"].to_numpy(float), st["HSM_T_STAR"].to_numpy(float)
+    exp = st["EXPOSURE"].to_numpy()
+    keep = ws > 0
+    de = one_point_alpha((es - p)[:, keep], p[:, keep], ws[keep], exp[keep])
+    q = one_point_alpha((es * (1 - tp / ts))[:, keep], p[:, keep], ws[keep], exp[keep])
+    return dict(s_de_p=de["alpha"], sigma_s_de_p=de["sigma_alpha"], s_q_p=q["alpha"], sigma_s_q_p=q["sigma_alpha"],
+                mean_dT_over_T=float(np.average((ts - tp) / tp, weights=ws)))
+
+
+def corrected_alpha(a1, sa1, sl, beta, eta):
+    """``α_1pt − β s_de|p − η s_q|p`` and its error (β, η held fixed)."""
+    a = a1 - beta * sl["s_de_p"] - eta * sl["s_q_p"]
+    return a, math.sqrt(sa1**2 + (beta * sl["sigma_s_de_p"]) ** 2 + (eta * sl["sigma_s_q_p"]) ** 2)
+
+
 def fit_ml(tau, design, v0, w):
     """Maximum likelihood of ``τ = Xθ`` with the residual covariance
     ``V(θ) = V0 + Σ θθ' W`` of noisy ρ templates: minimises
@@ -256,12 +291,15 @@ def fit_ml(tau, design, v0, w):
     return dict(theta=theta, cov=cov, sigma=np.sqrt(np.abs(np.diag(cov))), chi2=chi2, converged=bool(best.success))
 
 
-def leakage(s, st, xi_pm, threads, keep_inputs=False):
+def leakage(s, st, xi_pm, threads, keep_inputs=False, sample_name=None):
     """τ₀,₂,₅ and their α, β, η, c₁, c₂ fit with ξ_sys/ξ₊ against theory ξ₊,
     for one sample. The top level carries the maximum-likelihood fit
     (:func:`fit_ml`); ``gls`` (templates noise-free) and ``lsq``
     (``sp_validation.leakage_fit``'s, no ``ln det V``; None where its Hessian
-    is singular) sit beside it."""
+    is singular) sit beside it. ``one_point`` holds the one-point slope, the
+    star-side slopes of :func:`psf_slopes` and the corrected α, with this fit's
+    β, η (``alpha_corr``) and with v2.0.1's full-survey ones
+    (``alpha_corr_v201``)."""
     from sp_validation import leakage_fit
 
     cfg = dict(min_sep=1.0, max_sep=250.0, nbins=20, sep_units="arcmin", ra_units="deg",
@@ -310,6 +348,13 @@ def leakage(s, st, xi_pm, threads, keep_inputs=False):
              for i, k in enumerate(("tau0", "tau2", "tau5"))},
         rho_sky_matched={RHO_NAMES[(i, j)]: inp["m_cen"][i, j].tolist() for (i, j) in RHO_NAMES},
     )
+    a1 = one_point_alpha(np.array([s["e1"], s["e2"]]), np.array([s["e1_PSF"], s["e2_PSF"]]), s["w"], s["TILE_KEY"])
+    sl = psf_slopes(s, st)
+    op = dict(alpha_1pt=a1["alpha"], sigma_alpha_1pt=a1["sigma_alpha"], **sl)
+    op["alpha_corr"], op["sigma_alpha_corr"] = corrected_alpha(a1["alpha"], a1["sigma_alpha"], sl, out["beta"], out["eta"])
+    if sample_name in BETA_ETA_V201:
+        op["alpha_corr_v201"], op["sigma_alpha_corr_v201"] = corrected_alpha(a1["alpha"], a1["sigma_alpha"], sl, *BETA_ETA_V201[sample_name])
+    out["one_point"] = op
     if keep_inputs:
         out["inputs"] = {k: inp[k] for k in ("tau", "design", "v0", "w", "m_cen", "theta")}
     return out
@@ -450,7 +495,7 @@ def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, 
             out["stars"] = sres
             out["stars"]["rho"] = rho_stats(st, subs.get("all") or sample(gal, "all"), npatch, threads)
         if "leakage" in parts:
-            out["leakage"] = {k: leakage(v, st, theory[k], threads, keep_inputs) for k, v in subs.items()}
+            out["leakage"] = {k: leakage(v, st, theory[k], threads, keep_inputs, k) for k, v in subs.items()}
     if "bmodes" in parts:
         workspaces = {} if workspaces is None else workspaces
         out["bmodes"] = {k: bmodes(v, npatch, threads, blind=blind, nrot=nrot, lmax=lmax,

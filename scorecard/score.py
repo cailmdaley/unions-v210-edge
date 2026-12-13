@@ -57,7 +57,8 @@ def paired(old, new):
     """Matched galaxies (same OBJECT_ID): counts, and per sample (``all`` on
     ``e``, ``binK`` on ``g`` of the galaxies v2.0.1 puts in bin K) the mean and
     rms of Δ = new − old and the one-point leakage slope of Δ on the PSF
-    ellipticity (Δα), with tile jackknife errors. Shape noise cancels in Δ."""
+    ellipticity (Δα, on v2.0.1's PSF at the galaxy), and the amplitude (slope
+    of new shear on old), with tile jackknife errors. Shape noise cancels in Δ."""
     o = old.set_index("OBJECT_ID")
     n = new[new["OBJECT_ID"] >= 0].set_index("OBJECT_ID")
     ids = o.index.intersection(n.index)
@@ -73,14 +74,37 @@ def paired(old, new):
         d = np.array([n[c[0]].to_numpy()[m] - o[c[0]].to_numpy()[m], n[c[1]].to_numpy()[m] - o[c[1]].to_numpy()[m]], float)
         p = np.array([o["e1_PSF"].to_numpy()[m], o["e2_PSF"].to_numpy()[m]], float)
         wm = w[m]
-        r = measure.one_point_alpha(d, p, wm, o["TILE_KEY"].to_numpy()[m])
+        tiles = o["TILE_KEY"].to_numpy()[m]
+        r = measure.one_point_alpha(d, p, wm, tiles)
+        eo = np.array([o[c[0]].to_numpy()[m], o[c[1]].to_numpy()[m]], float)
+        en = np.array([n[c[0]].to_numpy()[m], n[c[1]].to_numpy()[m]], float)
+        amp = measure.one_point_alpha(en, eo, wm, tiles)
         out["samples"][name] = dict(
             n=int(m.sum()), delta_alpha=r["alpha"], sigma_delta_alpha=r["sigma_alpha"],
             mean_d1=float(np.average(d[0], weights=wm)), mean_d2=float(np.average(d[1], weights=wm)),
             rms_d=float(math.sqrt(0.5 * np.average(d[0] ** 2 + d[1] ** 2, weights=wm))),
             corr_1=float(np.corrcoef(o[c[0]].to_numpy()[m], n[c[0]].to_numpy()[m])[0, 1]),
+            amplitude=amp["alpha"], sigma_amplitude=amp["sigma_alpha"],
         )
     return out
+
+
+def corrections(score):
+    """Read the paired Δα through the star-side terms: with v2.0.1's
+    full-survey β, η, ``Δα_corr = Δα − β Δs_de|p − η Δs_q|p`` (Δ = new − old
+    of each catalogue's own reserve-star slopes). Also the ratio of mean
+    responses (trace) per sample."""
+    for name, v in score["paired"]["samples"].items():
+        so = (score["old"].get("leakage") or {}).get(name, {}).get("one_point")
+        sn = (score["new"].get("leakage") or {}).get(name, {}).get("one_point")
+        if so and sn and name in measure.BETA_ETA_V201:
+            beta, eta = measure.BETA_ETA_V201[name]
+            v["delta_alpha_corr"] = v["delta_alpha"] - beta * (sn["s_de_p"] - so["s_de_p"]) - eta * (sn["s_q_p"] - so["s_q_p"])
+            v["sigma_delta_alpha_corr"] = math.sqrt(v["sigma_delta_alpha"] ** 2 + sum(
+                (c * sn[f"sigma_{k}"]) ** 2 + (c * so[f"sigma_{k}"]) ** 2 for c, k in ((beta, "s_de_p"), (eta, "s_q_p"))))
+        ro, rn = (np.array(score[k]["response"]["R"] if name == "all" else score[k]["response"]["bins"][name[3:]])
+                  for k in ("old", "new"))
+        v["response_ratio"] = float(np.trace(rn) / np.trace(ro))
 
 
 def main(argv=None):
@@ -124,6 +148,7 @@ def main(argv=None):
         assert_blind(score)
         (out / "scorecard.json").write_text(json.dumps(clean(score), indent=1) + "\n")
     score["paired"] = paired(cats["old"][0], cats["new"][0])
+    corrections(score)
     score = clean(score)
     assert_blind(score)
     (out / "scorecard.json").write_text(json.dumps(score, indent=1) + "\n")
