@@ -1,27 +1,26 @@
 """Mock twins of a patch catalogue: GLASS shear on its real galaxies.
 
-A twin keeps everything about a calibrated patch catalogue except the shear:
-positions, weights, PSF columns, tomographic bins and the modulus of each
-calibrated ellipticity are the real ones; the ellipticity is turned to a random
-angle and a lognormal GLASS shear is composed onto it. Twins are pure E mode
-and carry no PSF leakage, by construction.
+A twin keeps everything about a patch catalogue except the shear: positions,
+weights, PSF columns, tomographic bins, stars and the modulus of each
+calibrated shape are the real ones; each shape is turned to a random angle and
+a lognormal GLASS shear is composed onto it. Twins are pure E mode and carry no
+PSF leakage, by construction.
 
 One sky serves many twins. ``sky`` draws a full-sky convergence alm for each
 release n(z) (four tomographic bins, then the whole sample). ``paint`` reads
 that sky at the patch's positions moved by ``n`` rotations whose images lie far
-apart on the sphere (``sp_validation.mocks.painted.evaluate_rotated``), so each
-placement is an independent stretch of the same isotropic sky, seen in the
-patch's own frame. Every placement also gets its own shape-noise angles, and a
-pure-B Gaussian field for the B-injected variant.
+apart on the sphere (``sp_validation.mocks.painted.rotate_positions``), turning
+each shear back into the galaxy's own frame, so each placement is an
+independent stretch of the same isotropic sky seen through the patch. Each
+placement draws its own noise angles and carries a pure-B Gaussian field for
+the B-injected variant.
 
     run.sh twins.py sky <seed>
-    run.sh twins.py paint <catalogue> <name> <seed> [--placements N]
+    run.sh twins.py paint <patch_dir> <name> <seed> [--placements N]
 
-``paint`` writes ``<ROOT>/twins/<name>/sky_<seed>.npz``: float32 arrays
-``(placement, galaxy)`` of the clean twin shapes ``e1, e2`` (catalogue
-convention) and the B field ``b1, b2``, plus the rotations. ``compose`` turns
-one of them into the catalogue the scorecard measures, with an injected
-leakage ``alpha * e_PSF`` and a scaled B field added on top.
+``paint`` writes ``<ROOT>/twins/<name>/sky_<seed>.npz``; ``compose`` turns one
+placement into the patch catalogue the scorecard measures, optionally with
+``alpha * e_PSF`` and a scaled B field added.
 """
 
 import argparse
@@ -117,24 +116,26 @@ def placements(ra, dec, n, seed, gap=10.0):
     raise ValueError(f"Only {len(kept)} placements of radius {radius:.1f} deg fit")
 
 
-def load_geometry(catalogue):
-    """What every twin shares with the patch: an npz written by ``geometry.py``."""
-    with np.load(catalogue) as saved:
-        return {key: saved[key] for key in saved.files}
+def load_patch(patch):
+    """A patch catalogue's galaxies (``scorecard/README.md`` columns)."""
+    import pandas as pd
+
+    return pd.read_parquet(Path(patch) / "galaxies.parquet")
 
 
-def paint(catalogue, name, seed, n, threads):
-    """Clean twin shapes and a B field for ``n`` placements on sky ``seed``."""
-    from sp_validation.mocks.painted import (
-        evaluate_alm,
-        paint_shear,
-        rotate_positions,
-        shear_alm,
-    )
+def paint(patch, name, seed, n, threads):
+    """Shear, noise angles and a B field of ``n`` placements on sky ``seed``.
+
+    Saves float32 ``(placement, galaxy)`` arrays: the sky's shear ``s1, s2``
+    and the B field ``b1, b2`` in catalogue convention, and the noise angle
+    ``phi`` that turns each galaxy's real calibrated shape (``compose``).
+    """
+    from sp_validation.mocks.painted import evaluate_alm, rotate_positions, shear_alm
 
     start = time.perf_counter()
-    geo = load_geometry(catalogue)
-    ra, dec, tom = geo["ra"], geo["dec"], geo["tom_bin"]
+    gal = load_patch(patch)
+    ra, dec = gal["RA"].to_numpy(float), gal["Dec"].to_numpy(float)
+    tom = gal["TOM_BIN_ID"].to_numpy(int)
     size = len(ra)
     rotations, radius = placements(ra, dec, n, seed)
     moved = [rotate_positions(ra, dec, r) for r in rotations]
@@ -145,10 +146,9 @@ def paint(catalogue, name, seed, n, threads):
     with np.load(ROOT / "skies" / f"sky_{seed:04d}.npz") as saved:
         alm = saved["alm"]
     # Galaxies without a tomographic bin (0) read the whole-sample sky (row 4).
-    row = np.where(tom > 0, tom - 1, 4)
-    rows = np.tile(row, n)
+    rows = np.tile(np.where(tom > 0, tom - 1, 4), n)
     gamma = np.zeros(size * n, complex)
-    for r in np.unique(row):
+    for r in np.unique(rows):
         sel = rows == r
         elm = shear_alm(alm[r])
         g = evaluate_alm(
@@ -161,32 +161,21 @@ def paint(catalogue, name, seed, n, threads):
     b = evaluate_alm(np.stack([np.zeros_like(b_alm), b_alm]), ra_r, dec_r, nthreads=threads)
     b = (b[0] + 1j * b[1]) * turn
     del b_alm, ra_r, dec_r, turn
-    e = np.empty((2, n, size), np.float32)
-    bb = np.empty((2, n, size), np.float32)
-    for k in range(n):
-        rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1, k)))
-        part = slice(k * size, (k + 1) * size)
-        painted = paint_shear(
-            geo["abs_e"],
-            np.zeros(size),
-            (np.zeros(size), gamma[part].real, gamma[part].imag),
-            rng,
-            pol_factor=POL_FACTOR,
-        )
-        e[0, k], e[1, k] = painted["e1"], painted["e2"]
-        bb[0, k], bb[1, k] = b[part].real, POL_FACTOR * b[part].imag
+    rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
+    phi = rng.uniform(0, np.pi, (n, size)).astype(np.float32)
     out = ROOT / "twins" / name
     out.mkdir(parents=True, exist_ok=True)
     temporary = out / f".sky_{seed:04d}.npz"
     np.savez(
         temporary,
-        e1=e[0],
-        e2=e[1],
-        b1=bb[0],
-        b2=bb[1],
+        s1=gamma.real.reshape(n, size).astype(np.float32),
+        s2=(POL_FACTOR * gamma.imag).reshape(n, size).astype(np.float32),
+        b1=b.real.reshape(n, size).astype(np.float32),
+        b2=(POL_FACTOR * b.imag).reshape(n, size).astype(np.float32),
+        phi=phi,
         rotations=rotations,
         b_amplitude=B_AMPLITUDE,
-        catalogue=str(catalogue),
+        patch=str(patch),
     )
     temporary.replace(out / f"sky_{seed:04d}.npz")
     print(
@@ -206,14 +195,35 @@ def draw_b(seed):
     return draw_b_mode_alm(b_mode_cl(LMAX, B_AMPLITUDE), seed + 100_000)
 
 
-def compose(geo, twin, k, alpha=0.0, b_scale=0.0):
-    """Shapes of placement ``k``: clean twin + alpha e_PSF + b_scale * B field.
+def compose(gal, twin, k, alpha=0.0, b_scale=0.0):
+    """The patch catalogue of placement ``k``, shapes replaced by its twin's.
 
-    ``b_scale`` multiplies the field's amplitude, so C_BB scales by its square.
+    Each galaxy's real ``|e|`` and ``|g|`` are turned by the same angle and
+    composed with the sky's shear, ``(s + n) / (1 + conj(s) n)``; then
+    ``alpha * e_PSF`` and ``b_scale`` times the B field are added (``b_scale``
+    scales the amplitude, C_BB its square). ``g`` keeps the catalogue's
+    convention: each bin's weighted mean removed.
     """
-    e1 = twin["e1"][k].astype(float) + alpha * geo["e1_psf"] + b_scale * twin["b1"][k]
-    e2 = twin["e2"][k].astype(float) + alpha * geo["e2_psf"] + b_scale * twin["b2"][k]
-    return e1, e2
+    s = twin["s1"][k] + 1j * twin["s2"][k].astype(float)
+    turn = np.exp(2j * twin["phi"][k].astype(float))
+    added = alpha * (gal["e1_PSF"].to_numpy() + 1j * gal["e2_PSF"].to_numpy())
+    added = added + b_scale * (twin["b1"][k] + 1j * twin["b2"][k].astype(float))
+    out = gal.copy()
+    w, tom = gal["w"].to_numpy(), gal["TOM_BIN_ID"].to_numpy()
+    for name in ("e", "g"):
+        noise = np.hypot(gal[f"{name}1"], gal[f"{name}2"]).to_numpy() * turn
+        shape = (s + noise) / (1 + np.conj(s) * noise) + added
+        if name == "g":
+            for b in np.unique(tom):
+                sel = tom == b
+                shape[sel] -= np.average(shape[sel], weights=w[sel])
+        out[f"{name}1"], out[f"{name}2"] = shape.real, shape.imag
+    return out
+
+
+def load_twin(name, seed):
+    with np.load(ROOT / "twins" / name / f"sky_{seed:04d}.npz") as saved:
+        return {k: saved[k] for k in ("s1", "s2", "b1", "b2", "phi")}
 
 
 if __name__ == "__main__":
@@ -224,7 +234,7 @@ if __name__ == "__main__":
     p = sub.add_parser("sky")
     p.add_argument("seed", type=int)
     p = sub.add_parser("paint")
-    p.add_argument("catalogue")
+    p.add_argument("patch")
     p.add_argument("name")
     p.add_argument("seed", type=int)
     p.add_argument("--placements", type=int, default=40)
@@ -233,4 +243,4 @@ if __name__ == "__main__":
     if args.command == "sky":
         sky(args.seed, threads)
     else:
-        paint(args.catalogue, args.name, args.seed, args.placements, threads)
+        paint(args.patch, args.name, args.seed, args.placements, threads)
