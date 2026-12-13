@@ -268,6 +268,7 @@ def build_new(runs, tiles, out, *, size_min=0.4, estimator="joint"):
 
     stars = new_stars(runs, tkeys)
     pd.DataFrame(stars).to_parquet(out / "stars.parquet", index=False)
+    psf_ccds = psf_ccds_new(runs, set(np.unique(stars["EXPOSURE"]).tolist()))
 
     stages = [c["col_name"] for c in pipeline.masks.catalogue_cuts(selection)]
     meta = dict(
@@ -276,7 +277,7 @@ def build_new(runs, tiles, out, *, size_min=0.4, estimator="joint"):
         no_photometry_fraction=float(1 - r["HAS_PHOTOMETRY"].mean()),
         bin_counts={str(b): int((tom == b).sum()) for b in range(width)},
         cut_flow=dict(zip(["read", *stages, "metacal"], np.sum(flows, axis=0).tolist())),
-        size_min=size_min, estimator=estimator,
+        size_min=size_min, estimator=estimator, psf_ccds=psf_ccds,
     )
     (out / "record.json").write_text(json.dumps(record, indent=1, default=float) + "\n")
     (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
@@ -307,6 +308,32 @@ def new_stars(runs, tkeys):
     return {c: v[inside] for c, v in st.items()}
 
 
+def psf_ccds_new(runs, exposures):
+    """Per-CCD PSF model summary of a stack's run (``psf_headers.json``):
+    PSFEx stars accepted and the reserve-star gate, over the patch's exposures."""
+    rows = {}
+    for run in runs:
+        for p in glob.glob(f"{run}/**/psf_headers.json", recursive=True):
+            for k, v in json.loads(Path(p).read_text()).items():
+                exp, ccd = (int(x) for x in k.split("-"))
+                if exp in exposures and isinstance(v, dict):
+                    rows[(exp, ccd)] = v
+    acc = np.array([v.get("ACCEPTED") or 0 for v in rows.values()], float)
+    ok = np.array([bool(v.get("RSV_OK", True)) for v in rows.values()])
+    return dict(n_ccds=len(rows), n_rejected=int((~ok).sum()), rejected_fraction=float((~ok).mean()),
+                psfex_accepted_median=float(np.median(acc)), psfex_accepted_p10=float(np.percentile(acc, 10)))
+
+
+def psf_ccds_old(exposures):
+    """The run-1 broken-PSF CCD list (v2.0.1's ``MASK_PSF_CCD``) over the
+    patch's exposures."""
+    t = pd.read_csv(UNIONS / "code/wt-edge/config/calibration/psf_ccds_run1.csv", comment="#")
+    t = t[t.iloc[:, 0].isin(list(exposures))]
+    whole = int((t.iloc[:, 1] == -1).sum())
+    return dict(n_ccds=40 * len(exposures), n_rejected=int(len(t) - whole + 40 * whole),
+                rejected_fraction=float((len(t) - whole + 40 * whole) / (40 * len(exposures))))
+
+
 def build_old(tiles, out):
     """v2.0.1 cut to ``tiles``: galaxies, stars and its calibration record."""
     from sp_validation import io as spio
@@ -333,10 +360,13 @@ def build_old(tiles, out):
     scols = list(STAR_COLUMNS) + ["HSM_FLAG_STAR", "HSM_FLAG_PSF", "ACCEPTED"]
     st = hats_rows(V201 / "catalogs/stars", ra0, dec0, scols,
                    keep=lambda t: np.isin(tile_key(t["RA"].to_numpy(), t["DEC"].to_numpy()), tkeys))
-    st.to_pandas().to_parquet(out / "stars.parquet", index=False)
+    st = st.to_pandas()
+    st.to_parquet(out / "stars.parquet", index=False)
 
     meta = dict(kind="v2.0.1", tiles=list(tiles), area_deg2=area_deg2(gal["RA"], gal["Dec"]),
-                n_gal=len(gal), bin_counts={str(b): int((tom == b).sum()) for b in range(NBINS + 1)})
+                n_gal=len(gal), bin_counts={str(b): int((tom == b).sum()) for b in range(NBINS + 1)},
+                psf_ccds=psf_ccds_old(set(st["EXPOSURE"].unique().tolist())),
+                accepted_fraction=float(st["ACCEPTED"].mean()))
     (out / "record.json").write_text(json.dumps(record, indent=1) + "\n")
     (out / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     return gal, st, record, meta
