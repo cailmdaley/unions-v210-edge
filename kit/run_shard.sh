@@ -149,6 +149,12 @@ SP_PID=""
 
 sync_back
 status "$rc" false
+# V210_KEEP_WORK=1 keeps the shard's work tree and tile store (ngmix-stage inputs:
+# vignette stores, tile catalogues, headers) under $out/work_keep/ for reruns of a stage.
+if [[ -n "${V210_KEEP_WORK:-}" ]]; then
+    mkdir -p "$out/work_keep"
+    rsync -rlt --no-p --no-g "$local_root/work" "$local_root/tile-store" "$local_root/inputs" "$out/work_keep/" 2>/dev/null || true
+fi
 rm -rf "$local_root"
 echo "[$shard] finished rc=$rc in $(($(date +%s) - start))s: $(cat "$out/STATUS.json")"
 exit "$rc"
