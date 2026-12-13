@@ -94,7 +94,7 @@ set +u
 type module >/dev/null 2>&1 || source /cvmfs/soft.computecanada.ca/config/profile/bash.sh
 module load $V210_MODULES
 set -u
-export TMPDIR=$local_root/tmp APPTAINER_TMPDIR=$local_root/tmp APPTAINER_CACHEDIR=$local_root/cache
+export TMPDIR=$local_root/tmp APPTAINER_TMPDIR=$local_root/tmp APPTAINER_CACHEDIR=$local_root/cache XDG_CACHE_HOME=$local_root/cache
 export SP_STATE_DIR=$local_root/state SP_MISSING_THRESHOLD=0
 ncores=${V210_SHARD_CPUS:-${SLURM_CPUS_PER_TASK:-32}}
 if [[ -n "${V210_SHARD_MEM_GB:-}" ]]; then
