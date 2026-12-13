@@ -100,7 +100,7 @@ ncores=${V210_SHARD_CPUS:-${SLURM_CPUS_PER_TASK:-32}}
 if [[ -n "${V210_SHARD_MEM_GB:-}" ]]; then
     mem_mb=$((V210_SHARD_MEM_GB * 1024))
 else
-    mem_mb=$(($(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo) * 90 / 100 / ${V210_SHARDS_PER_JOB:-1}))
+    mem_mb=$(($(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo) * 90 / 100 / ${V210_SHARDS_PER_JOB:-1} - ${V210_TMP_RESERVE_GB:-0} * 1024))
 fi
 start=$(date +%s)
 
