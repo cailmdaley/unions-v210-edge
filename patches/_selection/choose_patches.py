@@ -54,6 +54,13 @@ PATCHES = {
     "hscz-blitz": buffer(blitz()),
     "canary-sharp": sharp(canary_box),
     "calum-p178": pixel(178),
+    "leak-p182": pixel(182),
+    "stars-p148": pixel(148),
+    "seeing-p125": pixel(125),
+    "leak-p174": pixel(174),
+    "leak-p180": pixel(180),
+    "negalpha-p85": pixel(85),
+    "negalpha-p165": pixel(165),
 }
 
 if __name__ == "__main__":
