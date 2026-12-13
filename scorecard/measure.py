@@ -221,9 +221,47 @@ def xi_theory(z, nz):
     return rho_tau.fiducial_xi_pm(z, nz, cosmo=theory.normalize_params(None))
 
 
-def leakage(s, st, xi_pm, threads):
-    """τ₀,₂,₅ and their α, β, η fit (sp_validation.leakage_fit, lsq) with
-    ξ_sys/ξ₊ against theory ξ₊, for one sample."""
+def fit_ml(tau, design, v0, w):
+    """Maximum likelihood of ``τ = Xθ`` with the residual covariance
+    ``V(θ) = V0 + Σ θθ' W`` of noisy ρ templates: minimises
+    ``r'V(θ)⁻¹r + ln det V(θ)``. Without the ``ln det`` term (``lsq``) a large
+    |θ| inflates V and lowers χ², which runs away when the templates are noisy
+    (a single patch); with it the fit stays put. Errors from the numerical
+    Hessian of −2 ln L."""
+    from scipy import optimize
+    from shear_psf_leakage.rho_tau_cov import fit_leakage, residual_cov
+
+    k = design.shape[1]
+    wf = np.zeros((k, k) + v0.shape)
+    wf[: w.shape[0], : w.shape[1]] = w
+    g = fit_leakage(design, tau, v0, None)
+    scale = g["sigma"]
+
+    def nll(u):
+        t = u * scale
+        v = residual_cov(t, v0, wf)
+        r = tau - design @ t
+        return float(r @ np.linalg.solve(v, r) + np.linalg.slogdet(v)[1])
+
+    best = optimize.minimize(nll, g["theta"] / scale, method="Nelder-Mead",
+                             options=dict(xatol=1e-6, fatol=1e-9, maxiter=40000, maxfev=80000))
+    h, e = 1e-3, np.eye(k)
+    hess = np.array([[(nll(best.x + h * (e[i] + e[j])) - nll(best.x + h * (e[i] - e[j]))
+                       - nll(best.x - h * (e[i] - e[j])) + nll(best.x - h * (e[i] + e[j]))) / (4 * h * h)
+                      for j in range(k)] for i in range(k)])
+    theta = best.x * scale
+    cov = 2.0 * np.linalg.inv(hess) * np.outer(scale, scale)
+    r = tau - design @ theta
+    chi2 = float(r @ np.linalg.solve(residual_cov(theta, v0, wf), r))
+    return dict(theta=theta, cov=cov, sigma=np.sqrt(np.abs(np.diag(cov))), chi2=chi2, converged=bool(best.success))
+
+
+def leakage(s, st, xi_pm, threads, keep_inputs=False):
+    """τ₀,₂,₅ and their α, β, η, c₁, c₂ fit with ξ_sys/ξ₊ against theory ξ₊,
+    for one sample. The top level carries the maximum-likelihood fit
+    (:func:`fit_ml`); ``gls`` (templates noise-free) and ``lsq``
+    (``sp_validation.leakage_fit``'s, no ``ln det V``; None where its Hessian
+    is singular) sit beside it."""
     from sp_validation import leakage_fit
 
     cfg = dict(min_sep=1.0, max_sep=250.0, nbins=20, sep_units="arcmin", ra_units="deg",
@@ -234,12 +272,18 @@ def leakage(s, st, xi_pm, threads):
     inp = leakage_fit.measure_sample_inputs(gal, psf, cfg, params=STAR_LEAKAGE_PARAMS,
                                             xi_plus=xi_pm[0], xi_minus=xi_pm[1], match_rho_sky=True, nside=128)
     v0 = inp["v0"]
-    ev, U = np.linalg.eigh(v0)
-    n_neg = int((ev <= 0).sum())
-    if n_neg:
-        v0 = (U * np.maximum(ev, ev[ev > 0].min())) @ U.T
-    f = leakage_fit.fit(inp["tau"], inp["design"], v0, inp["w"], "lsq")
-    fg = leakage_fit.fit(inp["tau"], inp["design"], v0, inp["w"], "gls")
+    ev = np.linalg.eigvalsh(v0)
+    tau, X, w = inp["tau"], inp["design"], inp["w"]
+    f = fit_ml(tau, X, v0, w)
+    fg = leakage_fit.fit(tau, X, v0, w, "gls")
+    try:
+        fl = leakage_fit.fit(tau, X, v0, w, "lsq")
+    except np.linalg.LinAlgError:
+        fl = None
+
+    def params(fit):
+        return None if fit is None else {n: [float(v), float(e)] for n, v, e in zip(leakage_fit.PARAM_NAMES, fit["theta"], fit["sigma"])}
+
     theta = inp["theta"]
     xs, xs_sig, _ = leakage_fit.xi_sys_plus(f["theta"], f["cov"], inp["m_cen"])
     xip_th = np.interp(theta, *xi_pm[0])
@@ -252,19 +296,22 @@ def leakage(s, st, xi_pm, threads):
         bands[f"{lo:g}_{hi:g}"] = dict(mean_ratio=float(np.mean(xs[m] / xip_th[m])),
                                        sigma=float(math.sqrt(max(grad @ c3 @ grad, 0))))
     n = len(theta)
+    dof = len(tau) - X.shape[1]
     sig_tau = np.sqrt(np.diag(v0))
     out = {name: float(v) for name, v in zip(leakage_fit.PARAM_NAMES, f["theta"])}
     out.update({f"sigma_{name}": float(v) for name, v in zip(leakage_fit.PARAM_NAMES, f["sigma"])})
     out.update(
-        chi2=float(f["chi2"]), dof=int(f["dof"]), pte=float(f["pte"]), cov=np.asarray(f["cov"]).tolist(),
-        gls={name: [float(v), float(e)] for name, v, e in zip(leakage_fit.PARAM_NAMES, fg["theta"], fg["sigma"])},
-        v0_eigen=dict(n_nonpositive=n_neg, min=float(ev.min()), max=float(ev.max())),
+        chi2=f["chi2"], dof=dof, pte=float(stats.chi2.sf(f["chi2"], dof)), converged=f["converged"],
+        cov=np.asarray(f["cov"]).tolist(), gls=params(fg), lsq=params(fl),
+        v0_eigen=dict(min=float(ev.min()), max=float(ev.max())),
         theta=theta.tolist(), xi_sys_over_xi_plus=(xs / xip_th).tolist(), sigma_xi_sys_over_xi_plus=(xs_sig / xip_th).tolist(),
         bands=bands,
-        tau={k: dict(xip=inp["tau"][i * n:(i + 1) * n].tolist(), sigma=sig_tau[i * n:(i + 1) * n].tolist())
+        tau={k: dict(xip=tau[i * n:(i + 1) * n].tolist(), sigma=sig_tau[i * n:(i + 1) * n].tolist())
              for i, k in enumerate(("tau0", "tau2", "tau5"))},
         rho_sky_matched={RHO_NAMES[(i, j)]: inp["m_cen"][i, j].tolist() for (i, j) in RHO_NAMES},
     )
+    if keep_inputs:
+        out["inputs"] = {k: inp[k] for k in ("tau", "design", "v0", "w", "m_cen", "theta")}
     return out
 
 
@@ -375,7 +422,7 @@ def pseudo_cl_bb(ra, dec, w, e1, e2, lmax, nrot, keep_e=False, workspace=None):
 
 def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, threads=32,
             npatch=None, nrot=20, lmax=4096, parts=("shear", "stars", "leakage", "bmodes"),
-            workspaces=None):
+            workspaces=None, keep_inputs=False):
     """Data vectors of one patch catalogue.
 
     ``gal``, ``stars``: DataFrames in the columns of :mod:`scorecard.catalogues`
@@ -385,7 +432,9 @@ def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, 
     the galaxies on an nside-4096 map. ``npatch`` (jackknife regions) defaults
     to one per ~deg². ``workspaces``: a dict, filled per sample with the
     pseudo-Cℓ mode coupling on first use and reused after (pass the same dict
-    for catalogues with the same positions and weights). Returns ``{"meta", "shear", "stars", "leakage",
+    for catalogues with the same positions and weights). ``keep_inputs``: each
+    leakage sample also returns its fit inputs (τ, templates, V0, W, M_cen) as
+    arrays under ``inputs``. Returns ``{"meta", "shear", "stars", "leakage",
     "bmodes"}``, each sample-keyed where it applies.
     """
     ra_all, dec_all = gal["RA"].to_numpy(float), gal["Dec"].to_numpy(float)
@@ -401,7 +450,7 @@ def measure(gal, stars, theory, *, area_deg2=None, samples=SAMPLES, blind=True, 
             out["stars"] = sres
             out["stars"]["rho"] = rho_stats(st, subs.get("all") or sample(gal, "all"), npatch, threads)
         if "leakage" in parts:
-            out["leakage"] = {k: leakage(v, st, theory[k], threads) for k, v in subs.items()}
+            out["leakage"] = {k: leakage(v, st, theory[k], threads, keep_inputs) for k, v in subs.items()}
     if "bmodes" in parts:
         workspaces = {} if workspaces is None else workspaces
         out["bmodes"] = {k: bmodes(v, npatch, threads, blind=blind, nrot=nrot, lmax=lmax,

@@ -10,7 +10,8 @@ the same jackknife regions count; then the galaxies present in both (same
 ``scorecard.json`` (blind-safe) under ``--out``. Each catalogue's measurement
 is kept beside it as ``measured.json`` and reused while the jackknife regions,
 rotations, parts, row counts and `measure.py` source match, so v2.0.1 on a patch is measured once
-for every stack scored there. Jackknife regions number one per deg² of the
+for every stack scored there; the τ-fit inputs go beside it as
+``leakage_inputs.npz`` (``sp_validation.leakage_fit`` layout). Jackknife regions number one per deg² of the
 v2.0.1 patch.
 """
 
@@ -108,8 +109,11 @@ def main(argv=None):
             score[k] = json.loads(cached.read_text())["measured"]
         else:
             print(f"[{time.time()-t0:.0f}s] measuring {k}: {len(gal):,} galaxies, {len(st):,} stars", flush=True)
-            score[k] = clean(measure.measure(gal, st, theory, area_deg2=meta["area_deg2"], threads=a.threads,
-                                             npatch=npatch, nrot=a.nrot, parts=parts))
+            m = measure.measure(gal, st, theory, area_deg2=meta["area_deg2"], threads=a.threads,
+                                npatch=npatch, nrot=a.nrot, parts=parts, keep_inputs=True)
+            inputs = {f"{s}__{f}": v for s, r in m.get("leakage", {}).items() for f, v in r.pop("inputs").items()}
+            np.savez(cached.with_name("leakage_inputs.npz"), **inputs)
+            score[k] = clean(m)
             assert_blind(score[k])
             cached.write_text(json.dumps(dict(key=key, measured=score[k])) + "\n")
         score[k]["catalogue"] = meta

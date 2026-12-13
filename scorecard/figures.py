@@ -180,9 +180,11 @@ def headline(sc, labels):
             row(f"{s}: α one-point (e on PSF e)", fmt(po_["alpha"], po_["sigma_alpha"], 1, 4), fmt(pn_["alpha"], pn_["sigma_alpha"], 1, 4))
         lo, ln = _get(o, "leakage", s), _get(n, "leakage", s)
         if lo and ln:
-            row(f"{s}: α τ-fit lsq", fmt(lo["alpha"], lo["sigma_alpha"]), fmt(ln["alpha"], ln["sigma_alpha"]))
-            if "gls" in lo and "gls" in ln:
-                row(f"{s}: α τ-fit gls", fmt(*lo["gls"]["alpha"]), fmt(*ln["gls"]["alpha"]))
+            row(f"{s}: α τ-fit ML", fmt(lo["alpha"], lo["sigma_alpha"]), fmt(ln["alpha"], ln["sigma_alpha"]))
+            for meth in ("gls", "lsq"):
+                row(f"{s}: α τ-fit {meth}", fmt(*(_get(lo, meth, "alpha") or [None])), fmt(*(_get(ln, meth, "alpha") or [None])))
+            row(f"{s}: β, η (ML)", f"{lo['beta']:+.2f} ± {lo['sigma_beta']:.2f}, {lo['eta']:+.1f} ± {lo['sigma_eta']:.1f}",
+                f"{ln['beta']:+.2f} ± {ln['sigma_beta']:.2f}, {ln['eta']:+.1f} ± {ln['sigma_eta']:.1f}")
             row(f"{s}: ξ_sys/ξ₊ 12–83′ (%)", fmt(lo["bands"]["12_83"]["mean_ratio"], lo["bands"]["12_83"]["sigma"], 100, 2),
                 fmt(ln["bands"]["12_83"]["mean_ratio"], ln["bands"]["12_83"]["sigma"], 100, 2))
     for s in SAMPLES:
