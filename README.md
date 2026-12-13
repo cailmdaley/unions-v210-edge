@@ -15,4 +15,4 @@ shown solved on data vectors. Orchestrated from the felt fiber
 | `scorecard/` | the patch scorecard (old vs new on the same sky) and the mock-twin measurement. |
 | `results/<stack>/<patch>/` | small products only: scorecard JSON, cost JSON, figures. Catalogues stay on the clusters and on Fir. |
 
-Never commit catalogues, pixels, credentials, or anything read from the blind file.
+This repository is public. Never commit catalogues, pixels, credentials, or anything read from the blind file.
