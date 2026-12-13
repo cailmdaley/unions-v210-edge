@@ -2,7 +2,8 @@
 # One Slurm job: run its shards side by side and forward Slurm's TERM to each.
 #   run_job.sh <stack> <patch> <shard> [<shard> ...]
 set -uo pipefail
-KIT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Slurm runs a copy of this script from its spool, so the kit is found from the repo.
+KIT=$V210_REPO/kit
 stack=$1 patch=$2
 shift 2
 pids=()
