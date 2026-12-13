@@ -101,5 +101,6 @@ scorecard/run.sh scorecard.score --old $S/v2.0.1/hscz72 --new $S/stack-1/hscz72 
     --out results/stack-1/hscz72
 ```
 
-Each under Slurm (`srun --jobid=<alloc> -n 1 -c 32 ...`), never on a login
-node. Patch catalogues live on Fir under `/scratch/cdaley/v2-1-0-edge/calibrated/<stack>/<patch>/`.
+Each under Slurm, never on a login node. `jobs/patch.sbatch <stack> <patch>`
+does all three for one patch (v2.0.1 is built once per patch and its
+measurement is cached as `measured.json` beside it). Patch catalogues live on Fir under `/scratch/cdaley/v2-1-0-edge/calibrated/<stack>/<patch>/`.
