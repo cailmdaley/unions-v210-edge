@@ -30,11 +30,12 @@ BLIND_FORBIDDEN = ("xip", "xim", "En", "cov_En", "cl_ee", "xip_E", "xim_E", "xi"
 
 
 def assert_blind(obj, path=""):
-    """No E-mode key anywhere in a blind scorecard (ρ/τ/ξ_B keys are named
-    otherwise)."""
+    """No galaxy E-mode key anywhere in a blind scorecard. ρ statistics (star
+    × star) and the τ fit (galaxy × star) are exempt wherever they sit."""
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if k in BLIND_FORBIDDEN and not path.startswith(("stars.rho", "leakage")) and "tau" not in path:
+            star_side = any(f"{x}." in f".{path}" for x in ("stars.rho", "leakage"))
+            if k in BLIND_FORBIDDEN and not star_side:
                 raise AssertionError(f"blind scorecard holds {path}{k}")
             assert_blind(v, f"{path}{k}.")
 
