@@ -14,11 +14,11 @@ S=/scratch/cdaley/v2-1-0-edge/calibrated
 T=$R/patches/hscz72/tiles.txt
 STEPS=${STEPS:-old,w2b,w3,score}
 cd $R
-[[ $STEPS == *old* ]] && scorecard/run.sh scorecard.catalogues old --tiles $T --out $S/v2.0.1/hscz72
-[[ $STEPS == *w2b* ]] && scorecard/run.sh scorecard.catalogues new --tiles $T --runs $B/wave2b_edge_reg_fusion --out $S/wave2b/hscz72
-[[ $STEPS == *w3* ]] && scorecard/run.sh scorecard.catalogues new --tiles $T --runs $B/wave3_edge_l40_q120 --out $S/wave3/hscz72
+if [[ $STEPS == *old* ]]; then scorecard/run.sh scorecard.catalogues old --tiles $T --out $S/v2.0.1/hscz72; fi
+if [[ $STEPS == *w2b* ]]; then scorecard/run.sh scorecard.catalogues new --tiles $T --runs $B/wave2b_edge_reg_fusion --out $S/wave2b/hscz72; fi
+if [[ $STEPS == *w3* ]]; then scorecard/run.sh scorecard.catalogues new --tiles $T --runs $B/wave3_edge_l40_q120 --out $S/wave3/hscz72; fi
 if [[ $STEPS == *score* ]]; then
   for w in wave2b wave3; do
-    scorecard/run.sh scorecard.score --old $S/v2.0.1/hscz72 --new $S/$w/hscz72 --out $R/results/$w/hscz72 --threads 32 --nrot ${NROT:-20}
+    scorecard/run.sh scorecard.score --old $S/v2.0.1/hscz72 --new $S/$w/hscz72 --out $R/results/$w/hscz72 --threads ${SLURM_CPUS_PER_TASK} --nrot ${NROT:-20}
   done
 fi

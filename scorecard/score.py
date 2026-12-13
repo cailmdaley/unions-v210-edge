@@ -7,7 +7,11 @@ measured by :func:`scorecard.measure.measure` with the release n(z) theory and
 the same jackknife regions count; then the galaxies present in both (same
 ``OBJECT_ID``) give the paired view, in which shape noise cancels:
 ``Δe = e_new − e_old`` and its response to the PSF. Writes
-``scorecard.json`` (blind-safe) under ``--out``.
+``scorecard.json`` (blind-safe) under ``--out``. Each catalogue's measurement
+is kept beside it as ``measured.json`` and reused while the jackknife regions,
+rotations, parts and row counts match, so v2.0.1 on a patch is measured once
+for every stack scored there. Jackknife regions number one per deg² of the
+v2.0.1 patch.
 """
 
 import argparse
@@ -94,13 +98,21 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     cats = {k: catalogues.load(d) for k, d in (("old", a.old), ("new", a.new))}
     theory = measure.release_theory(catalogues.V201 / "nz", None)
-    area = min(m["area_deg2"] for _, _, _, m in cats.values())
-    npatch = max(20, int(round(area)))
-    score = dict(meta=dict(old=a.old, new=a.new, area_deg2_common=area, npatch=npatch))
+    npatch = max(20, int(round(cats["old"][3]["area_deg2"])))
+    parts = tuple(a.parts.split(","))
+    score = dict(meta=dict(old=a.old, new=a.new, npatch=npatch))
     for k, (gal, st, rec, meta) in cats.items():
-        print(f"[{time.time()-t0:.0f}s] measuring {k}: {len(gal):,} galaxies, {len(st):,} stars", flush=True)
-        score[k] = measure.measure(gal, st, theory, area_deg2=meta["area_deg2"], threads=a.threads,
-                                   npatch=npatch, nrot=a.nrot, parts=tuple(a.parts.split(",")))
+        cached = Path(a.old if k == "old" else a.new) / "measured.json"
+        key = dict(npatch=npatch, nrot=a.nrot, parts=list(parts), n_gal=len(gal), n_stars=len(st))
+        if cached.exists() and json.loads(cached.read_text())["key"] == key:
+            print(f"[{time.time()-t0:.0f}s] {k}: reusing {cached}", flush=True)
+            score[k] = json.loads(cached.read_text())["measured"]
+        else:
+            print(f"[{time.time()-t0:.0f}s] measuring {k}: {len(gal):,} galaxies, {len(st):,} stars", flush=True)
+            score[k] = clean(measure.measure(gal, st, theory, area_deg2=meta["area_deg2"], threads=a.threads,
+                                             npatch=npatch, nrot=a.nrot, parts=parts))
+            assert_blind(score[k])
+            cached.write_text(json.dumps(dict(key=key, measured=score[k])) + "\n")
         score[k]["catalogue"] = meta
         score[k]["response"] = dict(
             R=rec["R"], c_e=rec.get("c_e"), estimator=rec.get("estimator", "total"),
